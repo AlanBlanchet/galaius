@@ -106,9 +106,15 @@ fn measure(names: &[String]) {
     let rows: Vec<HtmlElement> = names.iter().filter_map(|name| by_id(name)?.dyn_into().ok()).collect();
     let say = |row: &HtmlElement, name: &str, value: &str| drop(row.style().set_property(name, value));
     rows.iter().for_each(|row| say(row, "content-visibility", "visible"));
-    let high: Vec<f64> = rows.iter().map(|row| row.get_bounding_client_rect().height()).collect();
+    // What is guessed is the height inside its own margins.
+    let inside = |row: &HtmlElement| {
+        let style = web_sys::window().and_then(|window| window.get_computed_style(row).ok().flatten());
+        let margin = |side: &str| style.as_ref().and_then(|style| style.get_property_value(side).ok()).and_then(|said| said.split(['.', 'p']).next()?.parse::<i32>().ok()).map_or(0.0, f64::from);
+        row.get_bounding_client_rect().height() - margin("padding-top") - margin("padding-bottom")
+    };
+    let high: Vec<i32> = rows.iter().map(|row| (inside(row) * 100.0).round() as i32).collect();
     for (row, high) in rows.iter().zip(high) {
-        say(row, "contain-intrinsic-size", &format!("auto {}px", high as i32));
+        say(row, "contain-intrinsic-size", &format!("auto {}.{:02}px", high / 100, high % 100));
         say(row, "content-visibility", "");
     }
 }

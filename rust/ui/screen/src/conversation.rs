@@ -14,6 +14,7 @@ use crate::look::Look;
 use crate::node::{block, words, Block, Field, Node, Picture, Press, Role};
 use crate::prose;
 use crate::sign::Sign;
+use crate::step;
 use crate::words::{Language, Words as _};
 
 /// What is known of it beside its lines. A page carries it from the server to its program.
@@ -626,7 +627,10 @@ impl Conversation {
     /// A picture seen large, the ones before and after it one press away.
     fn large(&self, at: i64, place: usize) -> Vec<Block> {
         let language = self.language();
-        let all: Vec<(i64, usize, &Media)> = self.items.iter().flat_map(|item| item.media.iter().enumerate().filter(|(_, one)| one.kind == MediaKind::Image).map(|(place, one)| (item.at as i64, place, one))).collect();
+        let all: Vec<(i64, usize, &Media)> = self.items.iter().filter(|item| !item.media.is_empty()).flat_map(|item| {
+            let first = self.first_place(item);
+            item.media.iter().enumerate().filter(|(_, one)| one.kind == MediaKind::Image).map(move |(place, one)| (item.at as i64, first + place, one))
+        }).collect();
         let Some(here) = all.iter().position(|one| (one.0, one.1) == (at, place)) else {
             return vec![block(Look::Quiet).key("quiet").with(words(language.older_come()))];
         };
@@ -643,18 +647,57 @@ impl Conversation {
         ]
     }
 
-    /// The pictures, then the files of a line.
+    /// The place of its first picture among those of its second: an address names a picture by both.
+    fn first_place(&self, item: &TranscriptItem) -> usize {
+        self.items.iter().filter(|one| one.at as i64 == item.at as i64).take_while(|one| !std::ptr::eq(*one, item)).map(|one| one.media.len()).sum()
+    }
+
+    /// What a line shows: its pictures and files.
     fn shelf(&self, item: &TranscriptItem) -> Option<Node> {
-        let media = &item.media;
+        self.shows(item, |_| true)
+    }
+
+    fn shows(&self, item: &TranscriptItem, is: impl Fn(&Media) -> bool) -> Option<Node> {
+        let first = if item.media.is_empty() { return None } else { self.first_place(item) };
         let tile = |(place, one): (usize, &Media)| match one.kind {
-            MediaKind::Image => block(Look::PictureKey).press(Press::See(format!("{}.{place}", item.at as i64))).with(self.picture(one, Look::Picture)),
-            MediaKind::File => block(Look::FileKey)
-                .goes(self.bytes(one))
-                .with(Node::Sign(Sign::File, Look::KeySign))
-                .with(block(Look::FileName).with(words(&one.label)))
-                .all(one.size.map(|size| block(Look::FileSize).with(words(weight(size, self.language()))).into())),
+            MediaKind::Image => block(Look::PictureKey).press(Press::See(format!("{}.{}", item.at as i64, first + place))).with(self.picture(one, Look::Picture)),
+            MediaKind::File => self.file(one),
         };
-        (!media.is_empty()).then(|| block(Look::Shelf).all(media.iter().enumerate().map(|one| tile(one).into())).into())
+        let tiles: Vec<Node> = item.media.iter().enumerate().filter(|(_, one)| is(one)).map(|one| tile(one).into()).collect();
+        (!tiles.is_empty()).then(|| block(Look::Shelf).all(tiles).into())
+    }
+
+    fn file(&self, one: &Media) -> Block {
+        block(Look::FileKey)
+            .goes(self.bytes(one))
+            .with(Node::Sign(Sign::File, Look::KeySign))
+            .with(block(Look::FileName).with(words(file_name(one))))
+            .all(one.size.map(|size| block(Look::FileSize).with(words(weight(size, self.language()))).into()))
+    }
+
+    /// Whether what was asked at line `at`, or before it, is over: he asked again since, or nothing works.
+    fn over_at(&self, at: usize) -> bool {
+        !self.facts.works || self.items[at + 1..].iter().any(|item| item.kind == ItemKind::Sent)
+    }
+
+    /// The files made for each thing he asked, once it is over: under its last line, each as last written.
+    fn made(&self) -> Vec<(f64, Block)> {
+        let (mut made, mut from) = (Vec::new(), 0);
+        while from < self.items.len() {
+            let end = self.items[from + 1..].iter().position(|item| item.kind == ItemKind::Sent).map_or(self.items.len(), |more| from + 1 + more);
+            let mut files: Vec<&Media> = Vec::new();
+            // Those of a message or an answer stand on it.
+            for one in self.items[from..end].iter().filter(|item| item.kind == ItemKind::Step).flat_map(|item| &item.media).filter(|one| one.kind == MediaKind::File) {
+                files.retain(|held| file_name(held) != file_name(one));
+                files.push(one);
+            }
+            if !files.is_empty() && self.over_at(end - 1) {
+                let key = format!("made-{}", self.items[from].id);
+                made.push((self.items[end - 1].at, block(Look::Row).key(key).with(block(Look::Shelf).all(files.into_iter().map(|one| self.file(one).into())))));
+            }
+            from = end;
+        }
+        made
     }
 
     fn mine(&self, key: &str, text: &str, beside: Option<Node>, under: Block) -> Block {
@@ -793,12 +836,20 @@ impl Conversation {
         card.all(one.answers.iter().enumerate().map(answer)).all(own.then(|| block(Look::OwnKey).press(Press::Own(one.id.clone())).with(words(language.own_words())).into()))
     }
 
-    /// The rows in order of time, each question where it was asked: under what led to it, above what he said after. So is a
-    /// message he took back, which no record holds.
+    /// The rows in order of time, each question where it was asked: under what led to it, above what he said after. So are the
+    /// files made for him, and a message he took back, which no record holds.
     fn told(&self) -> Vec<Block> {
-        let asked = |one: &Asks| (one.anchor.as_ref().and_then(|anchor| anchor.at).unwrap_or(f64::MAX), self.asks(one));
-        let mut aside: Vec<(f64, Block)> = self.asks.iter().map(asked).chain(self.leaving.iter().filter(|mine| self.withdrawn(mine)).map(|mine| (mine.at, self.leaving(mine)))).collect();
-        aside.sort_by(|one, other| one.0.total_cmp(&other.0));
+        let mut aside: Vec<(f64, Block)> = Vec::new();
+        for (at, one) in self.made() {
+            place(&mut aside, |held| held.0 <= at, (at, one));
+        }
+        for one in &self.asks {
+            let at = one.anchor.as_ref().and_then(|anchor| anchor.at).unwrap_or(f64::MAX);
+            place(&mut aside, |held| held.0 <= at, (at, self.asks(one)));
+        }
+        for mine in self.leaving.iter().filter(|mine| self.withdrawn(mine)) {
+            place(&mut aside, |held| held.0 <= mine.at, (mine.at, self.leaving(mine)));
+        }
         let (mut aside, mut told) = (aside.into_iter().peekable(), Vec::new());
         for row in rows(&self.items) {
             let (Row::Mine(at) | Row::Answer(at) | Row::Failed(at) | Row::Work(at, _)) = row;
@@ -807,7 +858,9 @@ impl Conversation {
             }
             told.push(self.row(row));
         }
-        told.extend(aside.map(|(_, one)| one));
+        for (_, one) in aside {
+            told.push(one);
+        }
         told
     }
 
@@ -815,13 +868,21 @@ impl Conversation {
     fn rows(&self) -> Vec<Block> {
         let language = self.language();
         let quiet = |key: &str, says: &str| block(Look::Quiet).key(key).with(words(says));
-        let above = match self.older {
-            Older::Whole => None,
-            Older::More => Some(quiet("older", language.older_come())),
-            Older::Failed => Some(quiet("older", language.older_failed()).press(Press::Older)),
-        };
-        let away = self.away.then(|| quiet("away", language.away()));
-        above.into_iter().chain(self.told()).chain(self.elsewhere().map(|mine| self.leaving(&mine))).chain(self.leaving.iter().filter(|mine| !self.withdrawn(mine)).map(|mine| self.leaving(mine))).chain(self.goes_on()).chain(away).collect()
+        let mut all = self.told();
+        match self.older {
+            Older::Whole => {}
+            Older::More => all.insert(0, quiet("older", language.older_come())),
+            Older::Failed => all.insert(0, quiet("older", language.older_failed()).press(Press::Older)),
+        }
+        for mine in self.elsewhere() {
+            all.push(self.leaving(&mine));
+        }
+        for mine in self.leaving.iter().filter(|mine| !self.withdrawn(mine)) {
+            all.push(self.leaving(mine));
+        }
+        all.extend(self.goes_on());
+        all.extend(self.away.then(|| quiet("away", language.away())));
+        all
     }
 
     /// Under a conversation that stopped before its end: the key that makes it go on.
@@ -879,34 +940,40 @@ impl Conversation {
     /// The keys at the bottom of a phone, always there.
     fn bar(&self) -> Vec<Block> {
         let back = self.back(Look::BarKey).key("bar-0").with(block(Look::BarSigns).with(Node::Sign(Sign::Back, Look::KeySign))).with(words(self.language().back()));
-        let places = self.places().into_iter().enumerate().map(|(at, (sign, says, count, lit, key))| {
-            Block { look: if lit { Look::BarKeyLit } else { Look::BarKey }, ..key }.key(format!("bar-{}", at + 1)).with(block(Look::BarSigns).with(Node::Sign(sign, Look::KeySign)).all(counted(count))).with(words(says))
-        });
-        std::iter::once(back).chain(places).collect()
+        let mut bar = vec![back];
+        for (at, (sign, says, count, lit, key)) in self.places().into_iter().enumerate() {
+            bar.push(Block { look: if lit { Look::BarKeyLit } else { Look::BarKey }, ..key }.key(format!("bar-{}", at + 1)).with(block(Look::BarSigns).with(Node::Sign(sign, Look::KeySign)).all(counted(count))).with(words(says)));
+        }
+        bar
     }
 
     fn over(&self) -> Vec<Block> {
         let language = self.language();
-        let title = |says: &str| block(Look::OverTitle).role(Role::Heading(2)).key("title").with(words(says));
+        let titled = |says: &str, mut under: Vec<Block>| {
+            under.insert(0, block(Look::OverTitle).role(Role::Heading(2)).key("title").with(words(says)));
+            under
+        };
         let quiet = |says: &str| block(Look::Quiet).key("quiet").with(words(says));
         match self.over {
             Over::Nothing => Vec::new(),
-            Over::Work(at) => std::iter::once(title(language.work())).chain(self.work(at)).collect(),
+            Over::Work(at) => titled(language.work(), self.work(at)),
             Over::Picture(at, place) => self.large(at, place),
             Over::Line(..) => self.whole(),
-            Over::More => std::iter::once(title(language.more())).chain(self.more()).collect(),
+            Over::More => titled(language.more(), self.more()),
             Over::Agents => {
                 let list = match &self.crew {
                     Crew::Unread => vec![quiet(language.agents_come())],
                     Crew::Failed => vec![quiet(language.agents_failed()).press(Press::Reread)],
                     Crew::Read(crew) => {
-                        let mut crew: Vec<&Called> = crew.iter().filter(|one| one.run_id != self.facts.run && one.run_id != self.facts.address && one.role.is_some()).collect();
+                        let mut his: Vec<&Called> = Vec::new();
                         // Those at work, those that wait, then the others: in each, the last to move first.
-                        crew.sort_by(|one, other| rank(one.status).cmp(&rank(other.status)).then_with(|| other.last_at.cmp(&one.last_at)));
-                        if crew.is_empty() { vec![quiet(language.no_agents())] } else { crew.into_iter().take(LISTED).map(|one| self.agent(one)).collect() }
+                        for one in crew.iter().filter(|one| one.run_id != self.facts.run && one.run_id != self.facts.address && one.role.is_some()) {
+                            place(&mut his, |held| (rank(held.status), &one.last_at) <= (rank(one.status), &held.last_at), one);
+                        }
+                        if his.is_empty() { vec![quiet(language.no_agents())] } else { his.into_iter().take(LISTED).map(|one| self.agent(one)).collect() }
                     }
                 };
-                std::iter::once(title(language.agents())).chain(list).collect()
+                titled(language.agents(), list)
             }
         }
     }
@@ -920,7 +987,9 @@ impl Conversation {
             _ => (Sign::Failed, Look::BadSign, language.stopped()),
         };
         let role = one.role.as_deref().unwrap_or_default();
-        let called = [if language == Language::French { &one.label_fr } else { "" }, &one.label, role].into_iter().find(|name| !name.is_empty()).unwrap_or(&one.name);
+        let named = [if language == Language::French { &one.label_fr } else { "" }, &one.label].into_iter().find(|name| !name.is_empty());
+        // The one he talks to has one name everywhere.
+        let called = if role == "main" { MAIN.to_owned() } else { named.map_or_else(|| in_words(role), str::to_owned) };
         // What it does, without the file its order is written in (« … — /home/… »).
         let does = if one.name == role { "" } else { one.name.split_once(" — /").map_or(one.name.as_str(), |(does, _)| does) };
         let run: String = one.run_id.chars().filter(|letter| letter.is_ascii_alphanumeric() || "-:_".contains(*letter)).collect();
@@ -937,13 +1006,17 @@ impl Conversation {
     /// What is seldom asked, each on the page that has it.
     fn more(&self) -> Vec<Block> {
         let (facts, language) = (&self.facts, self.language());
-        let of_project = facts.project.as_ref().map(|_| {
-            [(language.meeting(), "&meet=1"), (language.files(), "&files="), (language.team(), "&team=1"), (language.settings(), "&settings=1")].map(|(says, more)| (says, facts.place(more)))
-        });
+        let mut places = Vec::new();
+        if facts.project.is_some() {
+            for (says, more) in [(language.meeting(), "&meet=1"), (language.files(), "&files="), (language.team(), "&team=1"), (language.settings(), "&settings=1")] {
+                places.push((says, facts.place(more)));
+            }
+        }
+        places.push((language.usual(), facts.today.clone()));
         let line = |(at, (says, address)): (usize, (&str, String))| {
             block(Look::ListKey).key(format!("more-{at}")).goes(address).with(block(Look::ListWords).with(block(Look::ListName).with(words(says)))).with(Node::Sign(Sign::More, Look::MoreSign))
         };
-        of_project.into_iter().flatten().chain([(language.usual(), facts.today.clone())]).enumerate().map(line).collect()
+        places.into_iter().enumerate().map(line).collect()
     }
 
     /// The work asked at `at`, step by step. The agents it called stand in their own list, never here.
@@ -953,7 +1026,9 @@ impl Conversation {
         let asked = self.items.get(from).filter(|item| item.kind == ItemKind::Sent);
         let first = from + usize::from(asked.is_some());
         let end = self.items[first..].iter().position(|item| item.kind == ItemKind::Sent).map_or(self.items.len(), |more| first + more);
-        let quote = asked.filter(|item| !item.text.trim().is_empty()).map(|item| block(Look::Asked).key("asked").with(block(Look::AskedWords).with(words(item.text.trim()))));
+        let mut all = Vec::new();
+        all.extend(asked.filter(|item| !item.text.trim().is_empty()).map(|item| block(Look::Asked).key("asked").with(block(Look::AskedWords).with(words(item.text.trim())))));
+        let quoted = all.len();
         let line = |item: &TranscriptItem, at: usize, says: String| {
             block(Look::Step)
                 .key(format!("step-{}", item.id))
@@ -962,25 +1037,27 @@ impl Conversation {
                 .with(block(Look::StepWords).with(words(says)))
                 .with(Node::Sign(Sign::More, Look::MoreSign))
         };
-        let mut steps: Vec<Block> = (first..end)
-            .map(|at| (at, &self.items[at]))
+        for at in first..end {
+            let item = &self.items[at];
             // The error it ended on has its own row, under the work.
-            .filter(|(at, item)| !item.silent() && !(item.kind == ItemKind::Error && ended_on(&self.items, *at)))
-            .filter_map(|(at, item)| match item.kind {
+            if item.silent() || item.kind == ItemKind::Error && ended_on(&self.items, at) {
+                continue;
+            }
+            match item.kind {
                 ItemKind::Step => {
-                    let kind = step(item.tool.as_deref().unwrap_or_default(), language)?;
-                    let says = item.text.lines().next().unwrap_or_default().trim();
-                    Some(line(item, at, if says.is_empty() { kind.to_owned() } else { format!("{kind} · {says}") }))
+                    all.extend(step::said(item, language).map(|(kind, on)| line(item, at, if on.is_empty() { kind } else { format!("{kind} · {on}") })));
+                    // Its files stand under the answer once the work is over (`made`).
+                    all.extend(self.shows(item, |one| one.kind == MediaKind::Image || !self.over_at(at)).map(|shelf| block(Look::Said).key(format!("shows-{}", item.id)).with(shelf)));
                 }
-                ItemKind::Error => Some(line(item, at, failure::read(&item.text, language).says)),
-                ItemKind::Said | ItemKind::Final => Some(block(Look::Said).key(format!("step-{}", item.id)).all(self.prose(&item.text, &item.id)).all(self.shelf(item))),
-                _ => None,
-            })
-            .collect();
-        if steps.is_empty() {
-            steps.push(block(Look::Quiet).key("quiet").with(words(language.no_steps())));
+                ItemKind::Error => all.push(line(item, at, failure::read(&item.text, language).says)),
+                ItemKind::Said | ItemKind::Final => all.push(block(Look::Said).key(format!("step-{}", item.id)).all(self.prose(&item.text, &item.id)).all(self.shelf(item))),
+                _ => {}
+            }
         }
-        quote.into_iter().chain(steps).collect()
+        if all.len() == quoted {
+            all.push(block(Look::Quiet).key("quiet").with(words(language.no_steps())));
+        }
+        all
     }
 
     /// The line he opened, whole: what was asked and what came back; an error, as it was written.
@@ -999,19 +1076,26 @@ impl Conversation {
         let Some(item) = self.line() else { return vec![quiet(language.older_come())] };
         if item.kind == ItemKind::Error {
             let said = failure::read(&item.text, language);
-            return std::iter::once(title(said.says)).chain(said.own.iter().flat_map(|own| side(RETURNED, language.returned(), own))).collect();
+            let mut all = vec![title(said.says)];
+            if let Some(own) = &said.own {
+                all.extend(side(RETURNED, language.returned(), own));
+            }
+            return all;
         }
         let tool = item.tool.as_deref().unwrap_or_default();
-        let head = title(step(tool, language).unwrap_or(language.tool()).to_owned());
+        let (kind, on) = step::said(item, language).unwrap_or_else(|| (language.tool().to_owned(), String::new()));
+        let head = title(kind);
         // What it thought is all in its line.
         if tool == "thinking" {
             return vec![head, block(Look::Said).key("words").all(self.prose(&item.text, &item.id))];
         }
-        let says = item.text.trim();
-        let about = (!says.is_empty()).then(|| block(Look::Said).key("about").with(words(says)));
-        let rest = match &self.opened {
-            Opened::Unread => vec![quiet(language.step_comes())],
-            Opened::Failed => vec![block(Look::Again).key("quiet").press(Press::Reread).with(words(language.step_failed()))],
+        let mut all = vec![head];
+        if !on.is_empty() {
+            all.push(block(Look::Said).key("about").with(words(on)));
+        }
+        match &self.opened {
+            Opened::Unread => all.push(quiet(language.step_comes())),
+            Opened::Failed => all.push(block(Look::Again).key("quiet").press(Press::Reread).with(words(language.step_failed()))),
             Opened::Read(told) => {
                 let text = |side: &Option<StepText>| side.as_ref().map(|side| side.text.clone()).filter(|text| !text.trim().is_empty());
                 let (given, returned) = told.step.as_ref().map(|step| (text(&step.input), text(&step.output))).unwrap_or_default();
@@ -1022,11 +1106,16 @@ impl Conversation {
                     (_, None) => Some(language.step_none()),
                     _ => None,
                 };
-                let sides = given.iter().map(|text| (GIVEN, language.given(), text)).chain(returned.iter().map(|text| (RETURNED, language.returned(), text)));
-                sides.flat_map(|(key, says, text)| side(key, says, text)).chain(missing.map(quiet)).collect()
+                if let Some(text) = given {
+                    all.extend(side(GIVEN, language.given(), &text));
+                }
+                if let Some(text) = returned {
+                    all.extend(side(RETURNED, language.returned(), &text));
+                }
+                all.extend(missing.map(quiet));
             }
-        };
-        std::iter::once(head).chain(about).chain(rest).collect()
+        }
+        all
     }
 
     /// The files he joins to what he writes.
@@ -1068,7 +1157,14 @@ impl Conversation {
                 .with(block(Look::OwnKey).press(Press::Stop).with(words(language.stop_no())))
         });
         let left = self.stop_left.then(|| block(Look::Quiet).key("stop-left").with(words(language.stop_left())));
-        stop.into_iter().chain(left).chain(own).chain(voice).chain(self.joined.iter().map(one)).collect()
+        let mut all = Vec::new();
+        for more in [stop, left, own, voice] {
+            all.extend(more);
+        }
+        for joined in &self.joined {
+            all.push(one(joined));
+        }
+        all
     }
 
     /// The box's own line.
@@ -1086,7 +1182,7 @@ impl Conversation {
         };
         [pc, last, key("before", self.more_above, Press::Before, language.message_before(), Sign::Before)]
             .into_iter()
-            .chain(facts.works.then(|| block(Look::SendKey).key("stop").press(Press::Stop).named(language.stop()).with(Node::Sign(Sign::Stop, Look::SendSign))))
+            .chain(facts.works.then(|| block(Look::StopKey).key("stop").press(Press::Stop).named(language.stop()).with(Node::Sign(Sign::Stop, Look::SendSign))))
             .collect()
     }
 
@@ -1153,27 +1249,26 @@ fn rank(stands: Option<RunState>) -> u8 {
 }
 
 /// `size` bytes as he reads them.
+/// `one` put after those `before` it: these lists are short, and a page carries no sort for them.
+fn place<T>(among: &mut Vec<T>, before: impl FnMut(&T) -> bool, one: T) {
+    let at = among.partition_point(before);
+    among.insert(at, one);
+}
+
+fn file_name(one: &Media) -> &str {
+    if one.label.is_empty() { &one.name } else { &one.label }
+}
+
+/// A role nobody named, in plain words: « app-engineer » → « App engineer ».
+fn in_words(role: &str) -> String {
+    let plain = role.replace(['-', '_'], " ");
+    let mut letters = plain.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
 fn weight(size: u64, language: Language) -> String {
     let (kilo, mega) = if language == Language::French { ("ko", "Mo") } else { ("KB", "MB") };
     if size < 1_000_000 { format!("{} {kilo}", size.div_ceil(1000)) } else { format!("{} {mega}", (size + 500_000) / 1_000_000) }
-}
-
-/// What a step is, in a word, by its tool; None: a word between agents, told in their own list.
-fn step(tool: &str, language: Language) -> Option<&'static str> {
-    let call = tool.rsplit("__").next().unwrap_or(tool);
-    Some(match call {
-        "Agent" | "Task" | "SendMessage" | "message" | "received" | "ListAgents" => return None,
-        _ if call.starts_with("agent_") || call.starts_with("agents_") => return None,
-        "Bash" | "Shell" | "shell" | "exec_command" | "commandExecution" => language.command(),
-        "Read" | "NotebookRead" | "LS" | "read_file" => language.file_read(),
-        "Edit" | "MultiEdit" | "NotebookEdit" | "fileChange" | "apply_patch" | "Write" => language.edit(),
-        "Grep" | "Glob" => language.looked_up(),
-        "WebSearch" | "WebFetch" => language.web(),
-        "navigate" | "run_actions" | "get_page_state" | "screenshot" => language.browser(),
-        "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" => language.plan(),
-        "thinking" => language.thinking(),
-        _ => language.tool(),
-    })
 }
 
 #[cfg(test)]

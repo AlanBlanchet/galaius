@@ -8,5 +8,6 @@ pub mod look;
 pub mod node;
 pub mod prose;
 pub mod sign;
+mod step;
 pub mod talk;
 pub mod words;

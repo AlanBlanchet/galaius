@@ -237,6 +237,8 @@ looks! {
     DotOff Style { side: Some(8.0), round: [4.0; 4], ground: Some(Colour::Quiet), ..PLAIN };
     BoxKey Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], round: [14.0; 4], least: Some(44.0), ..PLAIN };
     BoxKeyOff Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], ink: Some(Colour::Line), least: Some(44.0), ..PLAIN };
+    /// As high as the keys beside it: the box keeps its height when it comes and goes.
+    StopKey Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], ground: Some(Colour::Faint), round: [14.0; 4], least: Some(44.0), ..PLAIN };
     BoxKeyLit Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], round: [14.0; 4], ink: Some(Colour::Bad), ground: Some(Colour::Faint), least: Some(44.0), ..PLAIN };
     BoxKeyNew Style { along: Along::Across, place: Place::Middle, gap: 6.0, pad: [4.0, 12.0, 4.0, 12.0], round: [14.0; 4], ink: Some(Colour::Accent), ground: Some(Colour::Mine), letters: (14.0, 20.0, 600), least: Some(44.0), ..PLAIN };
     /// A turn that ended badly, what it says and its keys; the question before everything stops.

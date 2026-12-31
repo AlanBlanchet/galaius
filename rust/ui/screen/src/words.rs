@@ -52,6 +52,9 @@ galaius_ui_core::words! {
         command: "Commande", "Command";
         file_read: "Lecture", "Read";
         edit: "Modification", "Edit";
+        file_written: "Écriture", "Write";
+        draft: "Brouillon", "Draft";
+        asks_him: "Question", "Question";
         looked_up: "Recherche", "Search";
         web: "Web", "Web";
         browser: "Navigateur", "Browser";

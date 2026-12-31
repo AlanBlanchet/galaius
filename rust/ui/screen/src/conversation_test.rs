@@ -1,4 +1,4 @@
-use galaius_ui_core::api::{ItemKind, Stage, TranscriptItem};
+use galaius_ui_core::api::{ItemKind, Media, MediaKind, Stage, TranscriptItem};
 use galaius_ui_core::stream::Update;
 
 use super::{hour, rows, Conversation, Crew, Facts, Joined, Over, Part, Project, Row};
@@ -266,4 +266,35 @@ fn a_file_still_on_its_way_holds_the_message_back() {
     shown.joined[0].held = Some(serde_json::from_str(r#"{"key":"f","name":"n"}"#).unwrap());
     let mine = shown.sends("", "k".into(), 1.0).unwrap();
     assert_eq!((mine.files.len(), shown.joined.len()), (1, 0));
+}
+
+#[test]
+fn what_was_made_stands_under_its_answer_once_over_and_a_picture_under_its_step() {
+    let media = |kind: MediaKind, label: &str| Media { name: format!("n{}", label.len()), label: label.into(), kind, src: String::new(), size: None };
+    let at = |kind: ItemKind, id: &str, at: f64, media: Vec<Media>| TranscriptItem { id: id.into(), kind, at, text: id.into(), tool: Some("Bash".into()), media, ..TranscriptItem::default() };
+    let mut shown = Conversation {
+        items: vec![
+            at(ItemKind::Sent, "m1", 1.0, vec![]),
+            at(ItemKind::Step, "s1", 2.0, vec![media(MediaKind::File, "a.pdf"), media(MediaKind::Image, "one")]),
+            at(ItemKind::Step, "s2", 2.4, vec![media(MediaKind::Image, "two"), media(MediaKind::File, "a.pdf")]),
+            at(ItemKind::Final, "f1", 3.0, vec![]),
+            at(ItemKind::Sent, "m2", 4.0, vec![]),
+            at(ItemKind::Step, "s3", 5.0, vec![media(MediaKind::File, "b.pdf")]),
+        ],
+        ..Conversation::default()
+    };
+    let keys = |shown: &Conversation, part: Part| shown.part(part).iter().filter_map(|row| row.key.clone()).collect::<Vec<_>>();
+    let rows = keys(&shown, Part::Rows);
+    let place = |id: &str| rows.iter().position(|key| key == id);
+    assert!(place("f1") < place("made-m1") && place("made-m1") < place("m2") && place("made-m2").is_some(), "{rows:?}");
+    assert_eq!(said(&shown.part(Part::Rows)).matches("a.pdf").count(), 1, "one written twice is one file");
+    shown.facts.works = true;
+    assert!(!keys(&shown, Part::Rows).contains(&"made-m2".to_owned()), "not while it is being made");
+    // Each picture has a place of its own, even two of one second.
+    shown.over = Over::Work(1);
+    assert_eq!(keys(&shown, Part::Over).iter().filter(|key| key.starts_with("shows-")).count(), 2);
+    let work = said(&shown.part(Part::Over));
+    assert!(work.contains("See(\"2.1\")") && work.contains("See(\"2.2\")"));
+    shown.over = Over::Picture(2, 2);
+    assert!(said(&shown.part(Part::Over)).contains("two"));
 }
