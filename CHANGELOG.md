@@ -8,6 +8,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 - The program that shows your agents' work as they do it no longer takes their whole logs in memory when it starts: 2 GB for a dozen long runs, each time.
   It gives way to a fresh one at most once an hour: with many long runs at work it could replace itself every minute.
+- Turns waiting on your computer follow the version installed: with many of them at once, the program holding them stayed for hours on the one it had
+  started with, and kept a director in line that the new one lets through.
 - An agent hands you what it made as its last act (`result_write`): a summary of 60 words at most in your app's language, and its files, each under
   a name for you. One you could not read (an address, code, an id, another language, a file with no name) is refused with why.
 - A question says what its pictures ask of you (`ask_owner`, `kind`): pick one, keep several, or accept one thing or have it changed; a news only shows them.
