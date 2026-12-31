@@ -2,8 +2,12 @@
 affected-tests scan named no test for it, and main went red on GitHub)."""
 
 import os
+import shutil
+import signal
 import subprocess
 import sys
+import time
+from fnmatch import fnmatch
 from pathlib import Path
 
 import pytest
@@ -56,6 +60,22 @@ def test_a_push_that_changes_a_tool_checks_the_lists_kept_of_every_tool(tmp_path
     assert listed(tmp_path, "HEAD~1..HEAD") == (["tests/server/test_tool_catalog.py"] if runs else [])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the pre-push scan is a POSIX shell script: the owner pushes from Linux, Windows has no `bash` it can rely on")
+@pytest.mark.parametrize(("after", "runs"), [("x = 1  # said better\n", False), ("x = 2  # said\n", True), ("x = (\n", True)], ids=["comment", "code", "unreadable"])
+def test_a_module_whose_comments_alone_changed_brings_no_test(tmp_path: Path, after: str, runs: bool) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_mod.py").write_text("import galaius.config.settings\n")
+    (tmp_path / "galaius" / "config").mkdir(parents=True)
+    module = tmp_path / "galaius" / "config" / "settings.py"
+    module.write_text("x = 1  # said\n")
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "one")
+    module.write_text(after)
+    git(tmp_path, "commit", "-qam", "two")
+    assert listed(tmp_path, "HEAD~1..HEAD") == (["tests/test_mod.py"] if runs else [])
+
+
 RELEASE = {"pyproject.toml": ('version = "1.0"', 'version = "1.1"'), "uv.lock": ('version = "1.0"', 'version = "1.1"')}
 
 
@@ -63,10 +83,11 @@ RELEASE = {"pyproject.toml": ('version = "1.0"', 'version = "1.1"'), "uv.lock": 
 @pytest.mark.parametrize(("move", "rerun"), [
     ({"README.md": ("", "moved")}, False),
     (RELEASE, False),   # a deploy's version commit
+    ({"CHANGELOG.md": ("- a", "- a, moved")}, False),   # every change writes in it, a few lines from this one's
     ({"galaius/agents/run.py": ("y = 1", "y = 3")}, True),   # the change's own file, far from its lines: the rebase is clean
     ({"tests/conftest.py": ("", "moved")}, True),
     ({"uv.lock": ('version = "2.0"', 'version = "2.1"')}, True),   # a dependency
-], ids=["unrelated", "release", "own-file", "conftest", "dependency"])
+], ids=["unrelated", "release", "changelog", "own-file", "conftest", "dependency"])
 def test_a_change_that_passed_reruns_only_the_repository_rules_after_a_rebase_its_files_never_saw(tmp_path: Path, move: dict[str, tuple[str, str]], rerun: bool) -> None:
     (tmp_path / "tests" / "repo").mkdir(parents=True)
     (tmp_path / "tests" / "repo" / "test_folder_size.py").write_text("def test_x(): pass\n")
@@ -75,16 +96,18 @@ def test_a_change_that_passed_reruns_only_the_repository_rules_after_a_rebase_it
     (tmp_path / "galaius" / "agents" / "run.py").write_text("x = 1\n\n\n\n\ny = 1\n")
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "p"\nversion = "1.0"\n')
     (tmp_path / "uv.lock").write_text('[[package]]\nname = "p"\nversion = "1.0"\n\n[[package]]\nname = "dep"\nversion = "2.0"\n')
+    (tmp_path / "CHANGELOG.md").write_text("- a\n- b\n- c\n- d\n")
     git(tmp_path, "init", "-q", "-b", "main")
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-qm", "base")
     git(tmp_path, "checkout", "-qb", "change")
     (tmp_path / "galaius" / "agents" / "run.py").write_text("x = 2\n\n\n\n\ny = 1\n")
+    (tmp_path / "CHANGELOG.md").write_text("- a\n- b\n- c\n- d, changed\n")
     git(tmp_path, "commit", "-qam", "change")
     everything = ["tests/repo/test_folder_size.py", "tests/test_mod.py"]
     assert listed(tmp_path, "main..change") == everything
     # The pass the hook records: the base it ran on, then its test files.
-    patch = subprocess.run(["git", "-C", str(tmp_path), "diff", "--binary", "main", "change"], capture_output=True, check=True).stdout
+    patch = subprocess.run(["git", "-C", str(tmp_path), "diff", "--binary", "main", "change", "--", "galaius"], capture_output=True, check=True).stdout
     key = subprocess.run(["git", "-C", str(tmp_path), "patch-id", "--stable"], input=patch, capture_output=True, check=True).stdout.split()[0].decode()
     records = tmp_path / ".git" / "prepush-passed"
     records.mkdir()
@@ -154,6 +177,25 @@ def push(repo: Path, environment: dict[str, str]) -> subprocess.CompletedProcess
     return subprocess.run(["bash", str(SCAN), "main..change"], cwd=repo, capture_output=True, text=True, env=environment, timeout=120)
 
 
+@pytest.mark.skipif(shutil.which("flock") is None, reason="without it each push has places of its own")
+def test_pushes_of_one_computer_share_the_places_their_parts_run_in(tmp_path: Path) -> None:
+    """Two pushes at once ran eight parts, 2.4 GB of the memory every agent shares, while fifteen turns waited for it."""
+    import fcntl   # not on Windows, which has no flock program either
+
+    repo, environment = pushing(tmp_path)
+    records = repo / ".git" / "prepush-passed"
+    records.mkdir()
+    with open(records / ".place-1", "w") as first, open(records / ".place-2", "w") as second:   # another push holds both
+        for place in (first, second):
+            fcntl.flock(place, fcntl.LOCK_EX)
+        waiting = subprocess.Popen(["bash", str(SCAN), "main..change"], cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+        with pytest.raises(subprocess.TimeoutExpired):
+            waiting.wait(timeout=4)
+        assert not (repo / ".fake" / "calls").exists(), "a part ran beside the other push's"
+    _, said = waiting.communicate(timeout=60)
+    assert waiting.returncode == 0 and "3 of 3 done" in said, said
+
+
 def calls(repo: Path) -> list[str]:
     return (repo / ".fake" / "calls").read_text().splitlines()
 
@@ -190,6 +232,41 @@ def test_a_red_part_is_run_once_more_alone_before_it_counts_and_a_cut_push_goes_
     assert again.returncode == 0, again.stderr
     assert [line.split()[1] for line in calls(repo)].count("tests/test_a.py") == 1, "not run a second time"
     assert listed(repo, "main..change") == [], "the same files, all passed"
+
+
+#: Stand for a systemd computer: `systemd-run` notes the unit it is asked for and waits on it as `--wait` does; `systemctl stop` notes what it is given.
+FAKE_SYSTEMD_RUN = r"""#!/usr/bin/env bash
+unit="none"; for word in "$@"; do case "$word" in --unit=*) unit="${word#--unit=}" ;; esac; done
+echo "$unit" >> .fake/units
+exec sleep 60
+"""
+FAKE_SYSTEMCTL = """#!/bin/sh
+case " $* " in *" stop "*) for word; do echo "$word"; done >> .fake/stopped ;; esac
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the pre-push scan is a POSIX shell script: the owner pushes from Linux, Windows has no `bash` it can rely on")
+def test_a_push_cut_short_ends_the_test_parts_it_started(tmp_path: Path) -> None:
+    """Each part is a service of the user manager: it went on for half an hour with nobody left to read it, beside the push started again."""
+    repo, environment = pushing(tmp_path)
+    for name, said in (("systemd-run", FAKE_SYSTEMD_RUN), ("systemctl", FAKE_SYSTEMCTL)):
+        (tmp_path / "tools" / name).write_text(said)
+        (tmp_path / "tools" / name).chmod(0o755)
+    units, stopped = repo / ".fake" / "units", repo / ".fake" / "stopped"
+    pushed = subprocess.Popen(["bash", str(SCAN), "main..change"], cwd=repo, env=environment, start_new_session=True,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        until = time.monotonic() + 60
+        while (len(units.read_text().split()) if units.exists() else 0) < 2 and time.monotonic() < until:
+            time.sleep(0.05)
+        os.killpg(pushed.pid, signal.SIGTERM)   # as `timeout` ends a command
+        assert pushed.wait(timeout=60) != 0
+    finally:
+        if pushed.poll() is None:
+            os.killpg(pushed.pid, signal.SIGKILL)
+    asked = stopped.read_text().split() if stopped.exists() else []
+    started = units.read_text().split()
+    assert len(started) == 2 and all(any(fnmatch(f"{unit}.service", pattern) for pattern in asked) for unit in started), (started, asked)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the pre-push scan is a POSIX shell script: the owner pushes from Linux, Windows has no `bash` it can rely on")

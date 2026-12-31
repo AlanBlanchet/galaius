@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 from galaius.account.workspace import ServerWorkspace
+from galaius.account.app_language import AppLanguage
 from galaius.account.caller import Caller
 from galaius.account.holdings import AccountHoldings
 from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
@@ -24,7 +25,7 @@ from galaius.machine.peer.words import pick, place
 from galaius.machine.projects.workspace_copy import WorkspaceTransfers
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
-from galaius_core import CRITICALITIES, NEWS, WORDED_MAX, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
+from galaius_core import APPROVE_WORDS, CRITICALITIES, NEWS, WORDED_MAX, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, ResultFile, RunResult, SettledQuestion, spoken
 from pydantic import BaseModel, ValidationError, WithJsonSchema
 
 from galaius.agents import lending, messaging, registry as reg
@@ -43,7 +44,7 @@ from galaius.agents.providers import PROVIDERS, available_providers, provider_ca
 from galaius.agents.run import load_policy, run_agent
 from galaius.agents.spawn_line import Admission, Continued, Spawn, SpawnLine, StartNew
 from galaius.media.files import NewsFiles
-from galaius.media.page import is_picture, page_problems, picks_by_hand, said_wrong, telling_run, without_context
+from galaius.media.page import page_problems, picks_by_hand, said_wrong, telling_run, without_context
 from galaius.server.core import instrumented, mcp, offloaded, shown_sites
 
 logger = logging.getLogger(__name__)
@@ -325,13 +326,14 @@ async def agent_spawn(
                 permission_mode=permission_mode, profile=profile, agent_ref=agent_ref, delegate=delegate,
                 image_paths=tuple(Path(path) for path in (image_paths or ())), denied_tools=tuple(denied_tools or ()),
                 session_id=owner, continues=continues, for_run=for_run, helper=helper, community=started_from, fresh=fresh, asker=asker,
-                ask=ask, concerns=concerns or (), hard_to_undo=hard_to_undo, project=project, title=(title or "").strip() or None,   # an agent's own call: an empty one is none given
+                ask=ask, concerns=concerns or (), hard_to_undo=hard_to_undo, project=project, title=(title or "").strip(),   # none: the call goes on, told so (`next_time`)
             )
             if (refused := spawn.naming_refusal()) is not None:
                 return f"ERROR: {refused}."
+            untitled = "" if spawn.title or asker.kind not in ("run", "session") else f"\n{await asyncio.to_thread(call_title.next_time)}"
             handover = await asyncio.to_thread(spawn.hand_over)
             if isinstance(handover, Continued):
-                return f"{handover.sentence()}{await asyncio.to_thread(spawn.left_out, handover.run.run_id)}"
+                return f"{handover.sentence()}{await asyncio.to_thread(spawn.left_out, handover.run.run_id)}{untitled}"
             line = SpawnLine.here()
             spawn = spawn.model_copy(update={"beside": handover.why})
             admission = line.enter(spawn)
@@ -344,13 +346,13 @@ async def agent_spawn(
             if admission.ahead is not None:
                 return (f"Queued [{label}]{said} — run_id={admission.run_id}, {admission.sentence()}.{handover.note()}\n"
                         f"It starts by itself once a place frees; agent_events(run_id=\"{admission.run_id}\") says where it stands, "
-                        f"agent_stop takes it out of the line.{await asyncio.to_thread(spawn.left_out, admission.run_id, started=False)}")
+                        f"agent_stop takes it out of the line.{await asyncio.to_thread(spawn.left_out, admission.run_id, started=False)}{untitled}")
             predecessor = await asyncio.to_thread(spawn.taking_over)
             launched = await line.launch(admission, spawn, run_agent)
             if isinstance(launched, Admission):   # held at launch: it waits in line, said why
                 return (f"Queued [{label}] — run_id={launched.run_id}, {launched.sentence()}.{handover.note()}\n"
                         f"It starts by itself once that clears; agent_events(run_id=\"{launched.run_id}\") says where it stands, "
-                        f"agent_stop takes it out of the line.{await asyncio.to_thread(spawn.left_out, launched.run_id, started=False)}")
+                        f"agent_stop takes it out of the line.{await asyncio.to_thread(spawn.left_out, launched.run_id, started=False)}{untitled}")
             handle = launched
             takeover = await asyncio.to_thread(spawn.takeover_sentence, predecessor, handle.run_id)
             takeover = f"{takeover}\n" if takeover else ""
@@ -378,7 +380,7 @@ async def agent_spawn(
             f"reasoning={getattr(handle, 'reasoning', None)}; "
             f"criterion={getattr(handle, 'criterion', None)}{walked}{handover.note()}\n"
             f"{takeover}"
-            f"Watch it with agent_list, or agent_events(run_id=\"{handle.run_id}\").{caveat}{await asyncio.to_thread(spawn.left_out, handle.run_id)}")
+            f"Watch it with agent_list, or agent_events(run_id=\"{handle.run_id}\").{caveat}{await asyncio.to_thread(spawn.left_out, handle.run_id)}{untitled}")
 
 
 @mcp.tool(category="agents")
@@ -670,7 +672,8 @@ UNANSWERED = ("A card he does not answer decides nothing, its act stays not done
 class AskedOption(BaseModel):
     """One answer as its agent gives it: a `QuestionOption`, its picture still a path. `ask_owner` says what each is."""
 
-    label: str
+    #: Left out for an approval, whose two answers have words of their own (`APPROVE_WORDS`).
+    label: str = ""
     consequence: str
     #: None: refused by `OwnerQuestion.unclear`, unless he only picks a picture.
     cost: str | None = None
@@ -679,6 +682,17 @@ class AskedOption(BaseModel):
 
 #: Why a question may reach him: a critical act, or what he likes, which nobody else can say.
 Reason = Criticality | Literal["taste"]
+#: What a question asks of him, in its tool's schema; any text reaches the tool, which refuses in its own words.
+ASKED_KINDS = ("one", "several", "approve")
+AskedKind = Annotated[str, WithJsonSchema({"type": "string", "enum": list(ASKED_KINDS), "title": "Kind", "default": "", "description": "Required as soon as the question shows a picture."})]
+
+
+def _approval(options: list[AskedOption], language: str) -> list[AskedOption]:
+    """The two answers of an approval: accepting it, whose effect and cost its agent says, and having it changed. ValueError: it says another number."""
+    if len(options) != 1:
+        raise ValueError("options: an approval takes one, what accepting it does for him and costs him: his card adds « change it » itself")
+    accepts, changes, says = APPROVE_WORDS[language]
+    return [options[0].model_copy(update={"label": accepts, "picture": None}), AskedOption(label=changes, consequence=says, cost="rien" if language == "fr" else "nothing")]
 
 
 def _put(read: NewsFiles, options: list[AskedOption], criticality: Reason, **said: object) -> OwnerQuestion:
@@ -689,7 +703,7 @@ def _put(read: NewsFiles, options: list[AskedOption], criticality: Reason, **sai
 
 
 def _ask(subject: str, question: str, options: list[AskedOption], recommended: int, criticality: Reason, reason: str, explanation: str | None = None,
-         link: str | None = None, files: tuple[str, ...] = ()) -> str:
+         link: str | None = None, files: tuple[str, ...] = (), kind: str = "") -> str:
     """`ask_owner`'s posting (a record write): what the asking agent reads back, a refusal included. The asker is the run
     whose process scope the caller lives in (`messaging.asking_run`): no environment variable it could clear moves it."""
     if (no_one := messaging.no_one()) is not None:
@@ -700,14 +714,20 @@ def _ask(subject: str, question: str, options: list[AskedOption], recommended: i
     files = tuple(dict.fromkeys((*drawn, *files)))
     problems = (*page_problems(link, files, "question"),
                 *without_context(explanation, " ".join([subject, question, *(f"{option.label} {option.consequence}" for option in options)]), link, files))
-    if criticality == "taste" and files and not drawn and any(map(is_picture, files)):
-        problems += ("options: give each its own `picture`, so he presses the one he prefers: a board of all of them makes him read numbers",)
+    his = relations.his_language(run_id)
+    if kind and kind not in ASKED_KINDS:
+        problems += (f"kind: {', '.join(ASKED_KINDS)}; what he only looks at is told (tell_owner)",)
+    elif kind == "approve":
+        try:
+            options, recommended = _approval(options, spoken(f"{question} {reason} {explanation or ''}") or his or "fr"), 0
+        except ValueError as refused:
+            problems += (str(refused),)
     try:
         with NewsFiles.read(run_id, () if problems else files) as read:
             posted = _put(read, options if not problems else [option.model_copy(update={"picture": None}) for option in options][:WORDED_MAX], criticality, subject=subject,
-                          question=question, recommended=recommended, reason=reason, explanation=explanation, link=link)
+                          question=question, recommended=recommended, reason=reason, explanation=explanation, link=link,
+                          kind=None if problems else kind or (None if any(file.is_picture for file in read.files) else "one"))
             problems = (*posted.unclear(), *problems)
-            his = relations.his_language(run_id)
             if his is not None and posted.language is not None and posted.language != his:
                 problems += (f"language: he writes to you in {'French' if his == 'fr' else 'English'}, the whole card is in it",)
             if not problems:
@@ -730,14 +750,14 @@ def _ask(subject: str, question: str, options: list[AskedOption], recommended: i
                 "anything else you decide yourself: take the reversible, conventional option, say it in one line, keep working.")
     return (f"Asked the owner: question {posted.short}, a card in his conversation with your options and a notification on his "
             "devices. Do not wait for it: keep working on everything that does not depend on it, and end your turn when that is "
-            f"done. His answer arrives later as a message from him opening « [question {posted.short}] »; act on it then. A tapped option is his choice; his own words (« Autre ») "
+            f"done. His answer arrives later as a message from him opening « [question {posted.short}] »; act on it then. The option or options he picked are his choice, « none of them » refuses them all; his own words, alone or beside a pick, "
             f"steer you and approve no irreversible act they do not name. {UNANSWERED}")
 
 
 @mcp.tool(category="agents")
 @instrumented
 async def ask_owner(subject: str, question: str, options: list[AskedOption], recommended: int, criticality: Reason,
-                    reason: str, explanation: str = "", link: str | None = None, files: list[str] | None = None) -> str:
+                    reason: str, explanation: str = "", link: str | None = None, files: list[str] | None = None, kind: AskedKind = "") -> str:
     """Put ONE critical question to the owner without waiting: it shows as a card in his conversation with one-tap
     answers and notifies his devices; you keep working, and his pick reaches you later as a message from him.
 
@@ -763,7 +783,11 @@ async def ask_owner(subject: str, question: str, options: list[AskedOption], rec
     options: 2 to 4 (up to 8 when each has a picture), each {label, consequence: what happens for him if he picks it (shown under the label, one
         short line), cost: money, or what he has to do, « rien » when nothing, picture: the image that IS this choice, its path in your working
         folder}. A choice among images: one option per image, each with its own picture, never one board of all: he presses the image he prefers
-        and writes nothing. His own words (« Autre ») always follow them.
+        and writes nothing. His own words (« Autre ») always follow them, and « none of them » under pictures: never make an option of either.
+    kind: what he does with it, required as soon as it shows a picture. one: he picks one. several: he keeps those he wants, each option its own
+        picture. approve: he accepts one thing or has it changed; `files` is that one thing (several to accept together: one board or one PDF of
+        them) and `options` holds one, what accepting does and costs, its label left out. A picture he only looks at asks nothing: tell_owner. A
+        question whose pictures belong to no answer is refused.
     recommended: the option you would take, 0-based, among the first four.
     reason: one line, why this cannot be decided without him.
     explanation: required, the context, read on the card under the question: which request of his this comes from, what the thing is, what he
@@ -772,7 +796,7 @@ async def ask_owner(subject: str, question: str, options: list[AskedOption], rec
         working folder). A question that speaks of a picture, a design, a video or a document and shows none is refused.
     link: the https page that shows it, instead of files or beside them.
     """
-    return await asyncio.to_thread(_ask, subject, question, options, recommended, criticality, reason, explanation or None, link, tuple(files or ()))
+    return await asyncio.to_thread(_ask, subject, question, options, recommended, criticality, reason, explanation or None, link, tuple(files or ()), kind)
 
 
 def _decide(question: str, option: int) -> str:
@@ -839,7 +863,7 @@ async def tell_owner(subject: str, news: str, why: str, reason: NewsReason = "",
     explanation: the same news for someone who saw nothing of your work, read on its page under the line (his devices ring with the line
         alone): what it is about, what it changes for him, what he has to do (or that he has nothing to do). Short paragraphs, everyday
         words, each thing named and explained the first time. Required: a news without its context is refused.
-    files: what he reads with it, opened beside your words: a PDF, a picture, a sheet (up to 20, 100 MiB each), each by its path in your
+    files: what he reads or looks at with it (a picture here only opens large: one he must choose or accept is ask_owner's), opened beside your words: a PDF, a picture, a sheet (up to 20, 100 MiB each), each by its path in your
         working folder, whole or relative. He gets each as it is now. Never a hidden file, a credential store, a link, nor a file
         naming or holding a secret: one refused, nothing is told. The same news again passes only with a file or an explanation it
         did not have, and takes the place of the first.
@@ -856,7 +880,7 @@ def _tell(subject: str, news: str, why: str, reason: str, link: str | None, file
         return ("ERROR: not told: this conversation has no agent run to carry it yet (its news rides on its newest launched agent): "
                 "launch one first, or say it in your answer.")
     try:
-        posted = OwnerQuestion(subject=subject, question=news, criticality=NEWS, reason=why, link=link, explanation=explanation)
+        posted = OwnerQuestion(subject=subject, question=news, criticality=NEWS, kind="shown", reason=why, link=link, explanation=explanation)
         problems = posted.unclear()
     except ValidationError as error:
         problems = said_wrong(error, "news")
@@ -916,6 +940,53 @@ async def report_write(text: str) -> str:
     path = report_path(asker)
     await asyncio.to_thread(PRIVATE_FILES.write_text, path, text)
     return f"written: {path} ({len(text)} characters)"
+
+
+class MadeFile(BaseModel):
+    """A file an agent hands its person, as the agent gives it."""
+
+    path: str
+    #: Refused in words when it says nothing.
+    name: str = ""
+
+
+def _hand_over(summary: str, files: list[MadeFile]) -> str:
+    """`result_write`'s record write: what the agent reads back, a refusal included. Nothing is kept of a refused one."""
+    if (run_id := messaging.asking_run()) is None:
+        return "ERROR: not kept: only an agent run hands over a result; this conversation's person reads you here."
+    problems = tuple(f"files: {file.path}: no name for him (« La vidéo », « The book »)" for file in files if not file.name.strip())
+    if problems:
+        return f"ERROR: not kept: {'; '.join(problems)}."
+    try:
+        with NewsFiles.read(run_id, dict.fromkeys(file.path for file in files)) as read:
+            kept, names = {file.key: file for file in read.files}, {read.keys[file.path]: file.name for file in reversed(files)}
+            result = RunResult(summary=summary, files=tuple(ResultFile(key=key, name=names[key], file=file.name, size=file.size) for key, file in kept.items()))
+            if problems := result.unclear(AppLanguage.default().held()):
+                return f"ERROR: not kept: {'; '.join(problems)}. Write it for him, who saw nothing of the work: what he wanted, what came out, what is missing if something is."
+            read.keep_made()
+            if reg.hand_over_result(run_id, result) is None:
+                return "ERROR: not kept: this run's record could not be written; call it again."
+    except ValidationError as error:
+        return f"ERROR: not kept: {'; '.join(said_wrong(error, 'result'))}."
+    except (ValueError, OSError) as refused:
+        return f"ERROR: not kept: {refused}."
+    return f"Kept: your summary{f' and {len(result.files)} file(s)' if result.files else ''}; your person reads it on your page once this turn ends. Now end your turn."
+
+
+@mcp.tool(category="agents")
+@instrumented
+async def result_write(summary: str, files: list[MadeFile] | None = None) -> str:
+    """Hand the person your work is for what you made: your LAST act, after `report_write`, just before your final message. It is all he
+    reads of you on your page: a short summary, then your files, seen and played there. Your report stays the other agents'. Called again in
+    the same turn, it replaces the first; resumed later, hand over again.
+
+    summary: 60 words at most, 2 or 3 sentences, in the language of his app, spoken to him: what he wanted, what came out, what is still wrong or
+        missing only if something is. No address, file name, code, id, commit, agent name or word of the trade, « PASS », nor time estimate:
+        refused with why, and nothing is kept.
+    files: everything you made that he may want to see, hear or read (up to 20, 100 MiB each), the best first: {path: in your working folder,
+        name: what it is for him, « La vidéo », never a file name}. None: leave it out.
+    """
+    return await asyncio.to_thread(_hand_over, summary, files or [])
 
 
 @mcp.tool(category="agents", read_only=True)

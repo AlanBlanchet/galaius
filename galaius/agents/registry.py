@@ -43,7 +43,7 @@ from pydantic import ConfigDict, BaseModel, Field, PrivateAttr, TypeAdapter, Val
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.usage_dialects import CountedTokens, OlderTokens
-from galaius_core import LentPlaces, SubscriptionLimits, OPEN_MAX, OwnerQuestion, QuestionAnswer, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts, UsageWindow
+from galaius_core import LentPlaces, SubscriptionLimits, OPEN_MAX, OwnerQuestion, RunResult, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts, UsageWindow
 
 from galaius.agents.transport.codex_items import WEB_TOOLS
 from galaius.agents.transport.events import (
@@ -623,6 +623,11 @@ class AgentRun(OlderTokens, ContextGauge):
     #: Those of its questions that wait no more, answered or withdrawn, oldest first, the last `SETTLED_QUESTIONS_MAX`: the next
     #: one on the same thing in its conversation is refused with them (`ask_owner`).
     settled_questions: tuple[SettledQuestion, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+    #: What it made and what came out, for the person it works for (`result_write`), as its last turn that handed one over ended.
+    result: RunResult | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The one its turn under way hands over: it becomes `result` in the write that ends that turn (`_merge_record_locked`), never before.
+    result_next: RunResult | None = Field(default=None, exclude_if=lambda value: value is None)
 
     #: The services its person gave its agent that a turn of it was told it holds (`note_given`), first told first: one it holds
     #: no more is named on its card (`relations.card`). On the record, so a conversation moved to another PC takes it along.
@@ -2515,6 +2520,9 @@ def _merge_record_locked(run_id: str, updates: dict) -> AgentRun | None:
     if "report_owed_to" not in updates and (owed := _report_owed_to(raw, validated)) is not None:
         merged["report_owed_to"] = owed
         validated = validated.model_copy(update={"report_owed_to": tuple(owed)})
+    if validated.result_next is not None and raw.get("finished_at") is None and validated.finished_at is not None:
+        merged["result"] = merged.pop("result_next")
+        validated = validated.model_copy(update={"result": validated.result_next, "result_next": None})
     _replace_private(_record_path(run_id), json.dumps(merged, ensure_ascii=False).encode())
     return validated
 
@@ -2655,7 +2663,7 @@ def earlier_label(put: SettledQuestion) -> str:
 def _shows_more(question: OwnerQuestion, put: OwnerQuestion | SettledQuestion) -> bool:
     """Whether `question` shows him a file `put` did not, and he picked none of `put`'s answers."""
     earlier = put.question if isinstance(put, SettledQuestion) else put
-    picked = isinstance(put, SettledQuestion) and put.answer in {earlier.answer_text(QuestionAnswer(option=at)) for at in range(len(earlier.options))}
+    picked = isinstance(put, SettledQuestion) and earlier.picked_by(put.answer)
     return not picked and not {file.key for file in question.files} <= {file.key for file in earlier.files}
 
 
@@ -2707,6 +2715,11 @@ def question_answered(run_id: str, message_id: str | None) -> OwnerQuestion | No
     run = get_run(run_id) if message_id is not None else None
     return next((question for question in (*run.asking, *(item.question for item in run.settled_questions))
                  if question.answer_id == message_id), None) if run is not None else None
+
+
+def hand_over_result(run_id: str, result: RunResult) -> AgentRun | None:
+    """What run `run_id` hands its person as its turn ends (`AgentRun.result_next`), in place of one it handed over earlier in that turn."""
+    return _update_fields(run_id, {"result_next": result.model_dump(mode="json")})
 
 
 def settle_question_locked(run_id: str, question: OwnerQuestion, answer: str | None) -> None:
@@ -3607,7 +3620,12 @@ class StreamMirror:
     mirror bytes — for the one process keeping every live run current (`sole_holder("run-mirror")`).
     `read_events` re-parses and re-dumps the whole transcript on each call: 0.8 s on an 8.7 MB stream,
     paid on every append of every live run. The mirror is appended to only while it still holds what
-    this object last wrote and the new events extend it; anything else rewrites it as `read_events`."""
+    this object last wrote and the new events extend it; anything else rewrites it as `read_events`.
+
+    A stream not read yet is read `PIECE` bytes at a time: taken whole, the logs of the runs at work (353 MB the longest, 2026-12-30)
+    grew the server that mirrors them to 2 GB within half a minute of each of its starts."""
+
+    PIECE: ClassVar[int] = 4 << 20
 
     def __init__(self, run_id: str) -> None:
         self.run_id = run_id
@@ -3622,8 +3640,9 @@ class StreamMirror:
         self.written_stamp: FileStamp | None = None
         self.gauge = ContextGauge()  # what its whole lines' events fold to (`StreamDigest.context`)
 
-    def _appended(self) -> bytes | None:
-        """The raw bytes past `offset`; None when the stream is gone or shorter (rewritten: start over)."""
+    def _appended(self) -> tuple[bytes, bool] | None:
+        """The raw bytes past `offset`, whole lines of about `PIECE` when more follow them (said second), else to the end; None when the
+        stream is gone or shorter (rewritten: start over)."""
         try:
             descriptor = _open_private(raw_events_path(self.run_id), os.O_RDONLY, create=False)
         except OSError:
@@ -3632,7 +3651,21 @@ class StreamMirror:
             if os.fstat(stream.fileno()).st_size < self.offset:
                 return None
             stream.seek(self.offset)
-            return stream.read()
+            data = stream.read(self.PIECE)
+            if len(data) < self.PIECE:
+                return data, False
+            data += stream.readline()   # the line the piece ends in, whole
+            return data, data.endswith(b"\n")
+
+    def _keep(self, complete: bytes, provider, kept: "KeptSession") -> None:
+        """Take in `complete`, the whole lines that follow `offset`."""
+        text = complete.decode(errors="replace")
+        fresh = self._parse(text, self.lines, provider, self.ledger, kept)
+        for event in fresh:
+            self.gauge = self.gauge.model_copy(update=event.gauge_onto(self.gauge))
+        self.parsed += fresh
+        self.offset += len(complete)
+        self.lines += len(stream_lines(text))
 
     def _parse(self, text: str, first: int, provider, ledger: UsageLedger, kept: "KeptSession") -> list[AgentEvent]:
         out = []
@@ -3649,7 +3682,12 @@ class StreamMirror:
     def refresh(self) -> None:
         stored = _read_record(self.run_id)
         provider = PROVIDERS.get(stored.provider) if stored else None
-        data = self._appended() if provider is not None else None
+        kept_session = KeptSession(stored)
+        appended = self._appended() if provider is not None else None
+        while appended is not None and appended[1]:
+            self._keep(appended[0], provider, kept_session)
+            appended = self._appended()
+        data = None if appended is None else appended[0]
         if data is None or (self.offset == 0 and not data.strip()):
             self._reset()
             read_events(self.run_id)  # no raw stream (or a rewritten one): the whole read decides
@@ -3657,14 +3695,8 @@ class StreamMirror:
         # Whole lines only are kept; a newline byte never sits inside a UTF-8 sequence, so decoding up
         # to it splits exactly as decoding the whole file does.
         cut = data.rfind(b"\n") + 1
-        complete, tail = data[:cut].decode(errors="replace"), data[cut:].decode(errors="replace")
-        kept_session = KeptSession(stored)
-        fresh = self._parse(complete, self.lines, provider, self.ledger, kept_session)
-        for event in fresh:
-            self.gauge = self.gauge.model_copy(update=event.gauge_onto(self.gauge))
-        self.parsed += fresh
-        self.offset += cut
-        self.lines += len(stream_lines(complete))
+        self._keep(data[:cut], provider, kept_session)
+        tail = data[cut:].decode(errors="replace")
         # A last line still being written counts as `read_events` counts it, parsed on a copy of the ledger.
         parsed = self.parsed + self._parse(tail, self.lines, provider, self.ledger.model_copy(deep=True), kept_session) if tail else self.parsed
         if stored is not None:
@@ -4733,7 +4765,7 @@ class KeptRun(AgentRun):
     __slots__ = ("left", "stands")
     ON_DISK: ClassVar[frozenset[str]] = frozenset({
         "task", "own_task", "beside", "stream_digest", "served_tools", "agent_ref", "candidates", "skipped", "definition_path", "prompt", "usage", "tools",
-        "capabilities", "denied_tools", "fence", "settled_questions"})
+        "capabilities", "denied_tools", "fence", "settled_questions", "result", "result_next"})
     #: Said alike by many runs: one string for all.
     REPEATED: ClassVar[frozenset[str]] = frozenset({"provider", "name", "cwd", "project", "model", "requested_model", "requested_criterion", "agent",
                                                     "session_id", "parent_run_id", "root_run_id", "login", "last"})

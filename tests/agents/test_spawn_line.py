@@ -72,6 +72,19 @@ def _spawn(parent: str | None = None) -> Spawn:
     return Spawn(task="review it", cwd=".", agent="code-reviewer", parent_run_id=parent, session_id="s1")
 
 
+def test_a_run_taking_over_from_one_a_limit_refused_keeps_its_turn_in_line(at_work, started):
+    """« they are waiting »: a run refused two seconds after its start, its model's limit reached, went back behind everything asked
+    since, 57 minutes more."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("a")
+    before = line.enter(_spawn())
+    had_its_place = time.time()
+    after = line.enter(_spawn())
+    assert (before.ahead, after.ahead) == (0, 1)
+    assert line.enter(_spawn(), since=had_its_place).ahead == 1, "between the one asked before it had its place and the one asked after"
+    assert line.enter(_spawn()).ahead == 3
+
+
 def test_past_the_limit_a_spawn_waits_and_starts_in_order_under_its_id(at_work, started):
     line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60)
     at_work("a")
@@ -390,6 +403,27 @@ def test_an_unqueued_role_never_waits_for_a_place_behind_builders(at_work, start
     owner.wait()
 
 
+def test_a_director_takes_no_place_and_waits_for_none_but_for_memory(at_work, started, monkeypatch):
+    """« I have many agents marked as waiting »: six of fifteen waiting for one of ten places were directors, up to 99 minutes behind builds, and
+    nobody they would have started was even asked."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("directs", agent="production-manager", served_tools=None)
+    first = line.enter(_spawn())
+    assert first.ahead is None                                                               # its place is a maker's
+    at_work("builder", served_tools=None)
+    line.leave(first.run_id)
+    with line.resuming(reg.get_run("directs")) as may:
+        assert may is True
+    monkeypatch.setattr(Spawn, "_role", lambda self: (Policy(), "marketing-director", None))
+    assert line.enter(_spawn()).ahead is None
+    full = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self, small=False: Hold(cause=MemoryReading(at=1.0, used_percent=90.0, release_percent=80)))
+    held = full.enter(_spawn())
+    assert held.ahead is not None and full._turn(held.run_id) == "wait"
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self, small=False: None)
+    assert full._turn(held.run_id) not in ("wait", "gone")                                   # the memory back, the one place still taken
+
+
 READING = ("Read", "Grep", "Glob", "SendMessage", "mcp__galaius__conversation_read", "mcp__galaius__ext__galaius__note_save")
 #: (tools its CLI serves it, None: not limited; denied; takes a place). 2026-11-18: 6 places of 6 taken while 12-15 runs
 #: waited, read-only thinkers among the holders. A place holds back memory; a run that can start no process holds its CLI's.
@@ -413,7 +447,7 @@ def test_only_a_run_that_can_start_a_process_or_a_browser_takes_a_place(at_work,
     line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
     at_work("busy", served_tools=None)                                          # the one place taken
     assert (line.enter(_spawn().model_copy(update={"denied_tools": denied})).ahead is None) is not takes  # a light spawn starts
-    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: type("Held", (), {"line": lambda held: "mémoire"})())
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self, small=False: type("Held", (), {"line": lambda held: "mémoire"})())
     assert line.enter(_spawn()).ahead is not None                       # past the memory hold, none starts
 
 
@@ -1404,13 +1438,13 @@ def test_the_memory_free_again_the_other_projects_runs_start_first(at_work, star
     line = _last(limit=1)
     build, shop = (register_run(run_id=name, pid=None, cwd=f"/dev/{name}") for name in ("platform", "shop"))
     waiting = line._memory_hold
-    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: MEMORY_HELD)
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self, small=False: MEMORY_HELD)
     monkeypatch.setattr(spawn_line, "turn_hold", lambda *_: MEMORY_HELD)
     for run in (build, shop):
         with line.resuming(run) as admitted:
             assert not admitted
     assert _queued(line) == [], "both held"
-    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: waiting())
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self, small=False: waiting())
     monkeypatch.setattr(spawn_line, "turn_hold", lambda *_: None)
     with line.resuming(build) as admitted:
         assert not admitted, "it looks first, and gives way"
@@ -1541,6 +1575,8 @@ def test_the_line_reads_its_places_from_config_env_at_each_look(monkeypatch, tmp
 
     monkeypatch.setenv("GALAIUS_AGENT_RUNS_MAX", "6")
     monkeypatch.setattr(UserConfig, "PATH", tmp_path / "config.env")
+    monkeypatch.delenv("GALAIUS_AGENT_RUNS_LAST_PROJECTS", raising=False)   # an agent running this carries its computer's
+    monkeypatch.delenv("GALAIUS_AGENT_RUNS_LAST_MAX_MINUTES", raising=False)
     assert SpawnLine.here().limit == 6
     (tmp_path / "config.env").write_text("GALAIUS_AGENT_RUNS_MAX=10\n")
     assert SpawnLine.here().limit == 10 and SpawnLine.here().last_projects == frozenset()
@@ -1621,17 +1657,17 @@ def test_the_memory_pause_holds_a_resumed_turn_as_it_holds_a_spawn(at_work, star
     line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60)
     at_work("busy")
     run = register_run(run_id="reader", pid=None, served_tools=READING)
-    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: MEMORY_HELD)
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self, small=False: MEMORY_HELD)
     assert line.enter(_urgent()).ahead is not None                              # the spawn held by the memory
     with line.resuming(run) as admitted:
         assert not admitted
     assert line.waits("reader") == MEMORY_HELD.line()
-    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: None)
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self, small=False: None)
     with line.resuming(run) as admitted:
         assert admitted
 
 
-def test_a_turn_waiting_for_a_place_alone_is_looked_at_by_the_line_alone(at_work, started):
+def test_a_turn_waiting_for_a_place_alone_is_looked_at_by_the_line_alone(at_work, started, monkeypatch):
     """Between two whole looks (`agent_queue.dispatch`) the line says whether its place came, and at the head it still tells
     the runs behind which of them start; out of the line, or held by something else, the whole look decides."""
     line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
@@ -1644,6 +1680,14 @@ def test_a_turn_waiting_for_a_place_alone_is_looked_at_by_the_line_alone(at_work
     assert line.still_waits("stopped") and json.loads(reg.shared_state_path(READY_STATE).read_text())["ids"] == []
     behind = line.enter(_urgent())
     assert not line.still_waits(behind.run_id), "a spawn has its own waiter"
+    with line.resuming(register_run(run_id="later", pid=None)) as admitted:
+        assert not admitted
+    assert line.still_waits("stopped")                                          # the head looks, and says so
+    with monkeypatch.context() as patched:
+        patched.setattr(SpawnLine, "_judged", lambda *_, **__: pytest.fail("a turn behind the head reads what the head said"))
+        assert line.still_waits("later")
+    reg.shared_state_path(READY_STATE).write_text(json.dumps({"at": time.time() - 60, "ids": []}))
+    assert line.still_waits("later")                                            # a head gone quiet: it judges by itself
     _free(busy)
     assert not line.still_waits("stopped")
     with line.resuming(stopped) as admitted:
@@ -1679,7 +1723,7 @@ def test_the_deployer_starts_ahead_of_every_place_with_every_place_taken_and_the
     line = SpawnLine(limit=10, waiting_flag_minutes=5, waiting_gap_seconds=60, unqueued_roles=frozenset({"deployer"}))
     for holder in range(10):
         at_work(f"maker-{holder}")
-    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: MEMORY_HELD)
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self, small=False: MEMORY_HELD)
     urgent = line.enter(_urgent())
     assert urgent.ahead == 0
     with line._places() as places:   # a deployer spawn an older galaius put in line, held by the memory as it went in

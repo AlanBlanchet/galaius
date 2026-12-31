@@ -13,6 +13,8 @@
 # The test files go in parts of PREPUSH_TEST_BATCH (4), PREPUSH_TEST_JOBS (4) parts side by side: a part mostly sleeps (0.3 of a
 # core), and 13 parts one after the other took an hour (2026-12-20). A part red beside the others is run once more alone before
 # it counts; each part's pass is kept at once, so a push cut short goes on from the parts that passed.
+# The JOBS places are the computer's, not the push's: two pushes at once ran eight parts, 2.4 GB of what every agent here shares, and the agents
+# waited over an hour for that memory. A part of either takes the next free place (flock; freed as its shell ends).
 set -uo pipefail
 BATCH="${PREPUSH_TEST_BATCH:-4}" JOBS="${PREPUSH_TEST_JOBS:-4}" MEMORY="${PREPUSH_TEST_MEMORY:-4G}"
 for count in "$BATCH" "$JOBS"; do
@@ -30,7 +32,17 @@ picked+=$'\n'"$repo_rules"
 # What an agent is told of each tool is kept in two generated lists, read by a test that names no tool's module: a tool's words changed without
 # them went red on GitHub (2026-12-29).
 if printf '%s\n' "$changed" | grep '^galaius/server/tools/' >/dev/null; then picked+=$'\n'"tests/server/test_tool_catalog.py"; fi
+# A module whose comments alone changed runs what it ran before: it names no test (2026-12-30: one comment of the settings brought 40 test files).
+same_code() {  # path, range: the file reads the same to Python on both sides of the range
+  [ "$#" = 2 ] && case "$2" in *...*) false ;; *..*) true ;; *) false ;; esac || return 1
+  python3 - "$1" "${2%%..*}" "${2##*..}" 2>/dev/null <<'PYTHON'
+import ast, subprocess, sys
+was, now = (subprocess.run(["git", "show", f"{side}:{sys.argv[1]}"], capture_output=True, check=True).stdout for side in sys.argv[2:])
+sys.exit(was == now or ast.dump(ast.parse(was)) != ast.dump(ast.parse(now)))   # the same bytes: main took this part of the change meanwhile
+PYTHON
+}
 for path in $(printf '%s\n' "$changed" | grep -E '^galaius/.*\.py$'); do
+  same_code "$path" "$@" && continue
   module="${path%.py}"; module="${module%/__init__}"; module="${module//\//.}"
   parent="${module%.*}" leaf="${module##*.}"
   picked+=$'\n'"$(grep -rlE --include='test_*.py' "\\b${module//./\\.}\\b|from ${parent//./\\.} import [^#]*\\b${leaf}\\b" tests 2>/dev/null)"
@@ -47,17 +59,18 @@ all_files=("${files[@]}")
 # the base it ran on, then the test files that passed, each part's as soon as it passes (2026-12-20: a push killed by its command's
 # one-hour limit at 11 green parts of 13 started over from none). A push of that change on a newer base reruns only the repository's rules (they judge
 # the whole tree) and any test file new to it, unless the base's move touched one of the change's files, one of those tests, a
-# conftest.py or a dependency (pyproject.toml, uv.lock): then everything runs. A single A..B range only; GitHub still runs every test after.
+# conftest.py or a dependency (pyproject.toml, uv.lock): then everything runs. CHANGELOG.md counts for nothing there: every change writes in it and no
+# test reads it, so main moving by any other change started a whole push over (2026-12-30: 37 min of tests, again). A single A..B range only; GitHub still runs every test after.
 records="$(git rev-parse --path-format=absolute --git-common-dir)/prepush-passed" key="" kept="" skipped="" tree=""
 if [ "$#" = 1 ] && case "$1" in *...*|-*) false ;; *..*) true ;; *) false ;; esac; then
   base="${1%%..*}" tip="${1##*..}"
-  key="$(git diff --binary "$base" "$tip" | git patch-id --stable | cut -d' ' -f1)"
+  key="$(git diff --binary "$base" "$tip" -- . ':(exclude)CHANGELOG.md' | git patch-id --stable | cut -d' ' -f1)"
   tree="$(git rev-parse --verify --quiet "$tip^{tree}" || true)"
 fi
 if [ -n "$key" ] && [ -f "$records/$key" ]; then
   passed_on="$(head -1 "$records/$key")"
   if git cat-file -e "$passed_on^{commit}" 2>/dev/null; then
-    moved="$(git diff --name-only "$passed_on" "$base" | grep -v '^$' || true)"
+    moved="$(git diff --name-only "$passed_on" "$base" | grep -vE '^(CHANGELOG\.md)?$' || true)"
     own="$( { git diff --name-only "$base" "$tip"; tail -n +2 "$records/$key"; } | grep -v '^$' || true)"
     # A release moves main on every deploy by its own version alone (pyproject.toml, uv.lock): no test's dependency changed.
     was="$(git show "$passed_on:pyproject.toml" 2>/dev/null | grep -m1 '^version = ')" now="$(git show "$base:pyproject.toml" 2>/dev/null | grep -m1 '^version = ')"
@@ -117,7 +130,7 @@ pytest_batch() {  # files...: one pytest process, as GitHub runs it
   # loaded by the agents on it makes a healthy 11 s test take over 90 s (2026-11-20: 4 pushes lost to it).
   local test=(uv run --frozen -q pytest -m "not integration" -q -rfE -p no:cacheprovider -o timeout="${PREPUSH_TEST_TIMEOUT:-300}" "$@")
   if command -v systemd-run >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
-    systemd-run --user --quiet --wait --pipe --collect --slice=galaius-agents.slice -p MemoryMax="$MEMORY" \
+    systemd-run --user --quiet --wait --pipe --collect --unit="prepush-$$-${BASHPID:-}$RANDOM" --slice=galaius-agents.slice -p MemoryMax="$MEMORY" \
       -p WorkingDirectory="$PWD" -E PATH="$PATH" -E HOME="$HOME" -E LANG=C.UTF-8 -E LC_ALL=C.UTF-8 -E LANGUAGE=en "${test[@]}" </dev/null
   else
     # shellcheck disable=SC2046
@@ -134,6 +147,16 @@ rm -rf out/tests/prepush-wheel
 record
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# A part is a service of the user manager: it outlives the push that asked for it. A push cut short (a command's time limit, its run ended)
+# ends its own, by their names; left alone they went on beside the push started again.
+cut_short() {
+  trap '' TERM INT HUP
+  # shellcheck disable=SC2046
+  kill $(jobs -p) 2>/dev/null
+  ! command -v systemctl >/dev/null || systemctl --user stop "prepush-$$-*.service" >/dev/null 2>&1
+  exit 143
+}
+trap cut_short TERM INT HUP
 
 passed() {  # index: its files join the record, in one write (parts end side by side)
   [ -n "$key" ] || return 0
@@ -154,11 +177,26 @@ part() {  # index: one part beside the others; its output is shown whole when it
   echo "pre-push: part $(( index + 1 ))/$parts $told in $(( SECONDS - began )) s ($(tail -n 1 "$work/$index.out" | cut -c1-80)); $(ls "$work" | grep -c '\.seconds$') of $parts done, $(( SECONDS / 60 )) min in" >&2
 }
 
+place() {  # one of the computer's JOBS places, held on descriptor 9 until it is closed
+  command -v flock >/dev/null || return 0
+  mkdir -p "$records"
+  local number
+  while :; do
+    for ((number = 1; number <= JOBS; number++)); do
+      exec 9>"$records/.place-$number"
+      flock -n 9 && return 0
+    done
+    sleep 1
+  done
+}
+
 worker() {  # takes the next part nobody took (`mkdir` gives it to one worker only), until none is left
   local index
   for ((index = 0; index < parts; index++)); do
     mkdir "$work/$index.taken" 2>/dev/null || continue
+    place
     part "$index"
+    exec 9>&-
   done
 }
 

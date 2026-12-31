@@ -8,6 +8,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,50 @@ def test_it_parks_once_every_thread_has_rested_long_enough():
     clock.now += 1.0
     found = kept(room, {"a", "b"})
     assert found is not None and [one.run_id for one in found.turns] == ["a"] and found.queued == ("b",)
+
+
+def test_turns_that_look_each_at_their_own_moment_are_gathered_and_parked_together():
+    """Eight waits, each a sleep then a look as long: without gathering, never all asleep at once."""
+    room, ended = parking.Parking(), threading.Event()
+    runs = {f"r{number}" for number in range(8)}
+
+    def waits(run_id: str, late: float) -> None:
+        time.sleep(late)
+        while not ended.is_set():
+            room.rest(run_id, 0.1)
+            time.sleep(0.1)
+
+    threads = [threading.Thread(target=waits, args=(run_id, number * 0.025)) for number, run_id in enumerate(sorted(runs))]
+    for thread in threads:
+        thread.start()
+    try:
+        until, found = time.monotonic() + 30, None
+        while found is None and time.monotonic() < until:
+            with room.gate:
+                found = room.kept("token", runs, runs, after=0.3)
+            time.sleep(0.05)
+        assert found is not None and set(found.queued) == runs
+        with room.gate:
+            assert room.kept("token", runs, runs, after=0.3) == found, "still so once its keeper's command is made"
+    finally:
+        ended.set()
+        with room.gate:
+            room._gather_until = float("-inf")
+        for thread in threads:
+            thread.join()
+
+
+def test_a_wait_that_leaves_the_line_holds_the_others_a_moment_only():
+    clock = Clock()
+    room = parked(clock, queued=("b",))
+    room._looking.add("a")   # its place came: it starts its turn and sleeps no more
+    kept(room, {"a", "b"})
+    clock.now += 30.0
+    assert kept(room, {"a", "b"}) is None
+    assert room._gather_until == clock.now + parking.GATHER_SECONDS
+    held = room._gather_until
+    clock.now += parking.GATHER_SECONDS + 1
+    assert kept(room, {"a", "b"}) is None and room._gather_until == held, "not asked again at once"
 
 
 @pytest.mark.parametrize("working, handed", [

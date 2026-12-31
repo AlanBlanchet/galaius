@@ -401,27 +401,26 @@ def test_a_relay_wakes_the_server_as_its_client_connects_and_answers_it_meanwhil
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="a server reads its own size in /proc")
-@pytest.mark.parametrize("asked", ["true", "false"])
-def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits_for(endpoint, tmp_path, monkeypatch, relay, asked):
+def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits_for(endpoint, tmp_path, monkeypatch, relay):
+    """Whichever relay they came through: kept to the native one, the server of a computer without it held 1.07 GB after three hours, of the
+    memory its agents were waiting for."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / ".galaius").mkdir(exist_ok=True)
-    (tmp_path / ".galaius" / "config.env").write_text(f"GALAIUS_NATIVE_MCP_RELAY={asked}\n")
     asked_at = time.time()
-    first = serve(endpoint, GALAIUS_SHARED_MCP_RETIRE_MB="1", GALAIUS_SHARED_MCP_START_SECONDS="6", GALAIUS_SHARED_MCP_OUTDATED_SECONDS="1")
+    first = serve(endpoint, GALAIUS_SHARED_MCP_RETIRE_MB="1", GALAIUS_SHARED_MCP_RENEW_SECONDS="6", GALAIUS_SHARED_MCP_OUTDATED_SECONDS="1")
     start = time.time() - asked_at   # what a call would wait for a server to start, on this computer as busy as it is now
     client = Client(endpoint, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
     try:
         client.start()
         assert client.tool("agent_list").startswith("Session conversation-a:")
-        (grown,) = servers(endpoint)
-        slowest, deadline = 0.0, time.time() + (90 if asked == "true" else 12)
+        grown = first.pid   # a slow computer already shows the fresh one beside it here
+        slowest, deadline = 0.0, time.time() + 90
         while grown in servers(endpoint) and time.time() < deadline:
             asking = time.time()
             assert client.tool("agent_list").startswith("Session conversation-a:"), "the same client, whichever server answers"
             slowest = max(slowest, time.time() - asking)
             time.sleep(0.2)
         first.poll()   # collected: a zombie still reads as running
-        assert (grown not in servers(endpoint)) is (asked == "true"), "only where the native relay is asked for"
+        assert grown not in servers(endpoint)
         assert client.tool("agent_list").startswith("Session conversation-a:") and slowest < max(5, start), (slowest, start)
     finally:
         client.close()

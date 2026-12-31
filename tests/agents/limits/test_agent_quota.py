@@ -262,6 +262,9 @@ def test_text_that_never_refused_is_not_a_refusal():
     ("You've hit your limit · resets 3:30pm (UTC)", "2026-10-05T10:00:00+00:00", "2026-10-05T15:30:00+00:00"),
     # « Jan 2 » said on Dec 30 is next year's.
     ("You've hit your weekly limit · resets Jan 2, 9am (UTC)", "2026-12-30T10:00:00+00:00", "2027-01-02T09:00:00+00:00"),
+    # A reset in another year is said with it; its year is the one it names.
+    ("You've hit your Fable limit · resets Jan 3, 2027, 8pm (Europe/Paris). Switch to another model to continue.",
+     "2026-12-30T10:00:00+00:00", "2027-01-03T19:00:00+00:00"),
 ])
 def test_a_spoken_reset_in_a_named_zone_is_read_as_its_instant(said, now, reopens):
     """Claude Code's refusal names neither a window this code knows nor an epoch, only a time in

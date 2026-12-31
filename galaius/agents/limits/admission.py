@@ -123,10 +123,10 @@ class Hold(BaseModel):
         return cls(cause=quota.Pause(reason="usage_limit", at=at, until=until, said=said), provider=provider, subscription=subscription, switch=switch,
                    walked=walked)
 
-    def holding(self, memory: SoftMemory | None, *, now: float | None = None) -> bool:
-        """Still holding at `now`, asked again of its cause (`memory` None: no soft limit)."""
+    def holding(self, memory: SoftMemory | None, *, now: float | None = None, small: bool = False) -> bool:
+        """Still holding at `now`, asked again of its cause (`memory` None: no soft limit; `small`: `SoftMemory.hold`)."""
         if self.reason == "memory":
-            return memory is not None and memory.hold(now=now) is not None
+            return memory is not None and memory.hold(now=now, small=small) is not None
         if self.subscription is not None and not Subscription.signed_in(self.subscription):
             return False   # removed while waited on: judged again without it
         if Hold.of_login(self.provider or "", self.subscription, now=now) is not None:
@@ -239,16 +239,13 @@ class Paused(PermissionError):
         self.holds = holds
 
 
-#: A PC whose free memory is this many times the share its turns start again at is not short of any, whatever its tasks wait for.
-ROOMY_SHARES = 2
-
 
 class SoftMemory(BaseModel):
     """The agents' soft memory limits: past `soft_percent` of the slice's cap (`Config.agent_memory_soft_percent`), or
     with the PC's free memory under `pc_min_percent` of its RAM (`Config.agent_pc_available_min_percent`), no turn
     starts, until the slice is back under `release_percent` and the PC's free memory over `pc_release_percent`; nor while
     every task of the PC stalls on memory `stall_percent` of the time (`Config.agent_pc_memory_stall_percent`, PSI
-    full avg10), until its last minute is under `stall_release_percent`, unless `ROOMY_SHARES` times `pc_release_percent` is free.
+    full avg10), until its last minute is under `stall_release_percent`, unless `LineRules.roomy_shares` times `pc_release_percent` is free.
 
     The slice is measured as the kernel's working set — `memory.current` less the file cache it would drop first
     (`inactive_file`): the slice sits at its cap on page cache alone (15.0 of 15.0 GB, 8.7 GB of it in use, 2026-10-20); and
@@ -268,6 +265,8 @@ class SoftMemory(BaseModel):
 
     soft_percent: int = Field(ge=1, le=100)
     release_percent: int = Field(ge=1, le=100)
+    #: Where a small turn waits instead of at `soft_percent` (`hold`); None: at `soft_percent` like any other.
+    small_percent: int | None = Field(default=None, ge=1, le=100)
     cgroup: Path | None
     pc_min_percent: int = Field(default=0, ge=0, le=100)
     pc_release_percent: int = Field(default=0, ge=0, le=100)
@@ -290,7 +289,7 @@ class SoftMemory(BaseModel):
     def here(cls, config: Config) -> Self:
         meminfo, pressure = Path("/proc/meminfo"), Path("/proc/pressure/memory")
         return cls(soft_percent=config.agent_memory_soft_percent, release_percent=config.agent_memory_release_percent,
-                   cgroup=slice_cgroup(), pc_min_percent=config.agent_pc_available_min_percent,
+                   small_percent=config.agent_memory_small_percent, cgroup=slice_cgroup(), pc_min_percent=config.agent_pc_available_min_percent,
                    pc_release_percent=config.agent_pc_available_release_percent,
                    meminfo=meminfo if meminfo.is_file() else None,
                    stall_percent=config.agent_pc_memory_stall_percent,
@@ -363,9 +362,11 @@ class SoftMemory(BaseModel):
                        key=lambda size: size[1], reverse=True)
         return tuple((name, used / 1e9) for name, used in sizes[:count])
 
-    def hold(self, *, now: float | None = None) -> Hold | None:
+    def hold(self, *, now: float | None = None, small: bool = False) -> Hold | None:
         """The memory hold now: from crossing `soft_percent` until back under `release_percent` (`#memory-hold.state`
-        keeps when it began, for every process asking)."""
+        keeps when it began, for every process asking). `small`: the turn asking starts no build and no browser; the hold the others
+        wait out holds it only while the slice is past `small_percent`, or the PC itself short or stalled at this moment (2026-12-30:
+        four of the eleven turns held at 85 % only gave work out, up to three hours, 7.4 GB of the PC free)."""
         used = self.used_percent()
         pc = self.pc_available() if self.pc_min_percent else None
         pc_percent = None if pc is None else 100.0 * pc[0] / pc[1]
@@ -375,7 +376,7 @@ class SoftMemory(BaseModel):
         pc_clear = pc_percent is None or pc_percent >= self.pc_release_percent
         # A stall with this much free is no shortage: one program asking for huge pages waits for the kernel to join small ones
         # (2026-12-29: a picture program did, 0.8 GB of it, and every agent of a PC with 14.8 of 31.9 GB free was paused).
-        roomy = pc_percent is not None and pc_percent >= ROOMY_SHARES * self.pc_release_percent
+        roomy = pc_percent is not None and pc_percent >= PLACE_RULES.line.roomy_shares * self.pc_release_percent
         stall = self.pc_stall() if self.stall_percent and not roomy else None
         own = self.group_stall() if stall is not None else None
         # The slice's own stall is the PC's too, and only freeing the slice ends it: it holds through `used` above, never here.
@@ -383,6 +384,9 @@ class SoftMemory(BaseModel):
         stalled = stall is not None and stall[0] >= self.stall_percent and not ours
         stall_clear = stall is None or stall[1] < self.stall_release_percent or ours
         moment = time.time() if now is None else now
+        small = small and self.small_percent is not None
+        if small and not (used is not None and used >= self.small_percent) and not pc_short and not stalled:
+            return None   # the hold the others wait out stays as it is
         with reg.shared_state(PLACE_RULES.line.memory_state) as (raw, write, _keep):
             since = _since(raw)
             if (slice_clear and pc_clear and stall_clear) or (since is None and not slice_over and not pc_short and not stalled):
@@ -397,7 +401,7 @@ class SoftMemory(BaseModel):
                    if pc is not None and not pc_clear else {})
         if stall is not None and not stall_clear:
             pc_said |= dict(pc_stall_percent=max(stall), pc_stall_release_percent=self.stall_release_percent)
-        return Hold(cause=MemoryReading(at=since, used_percent=used, release_percent=self.release_percent, holders=self.holders(),
+        return Hold(cause=MemoryReading(at=since, used_percent=used, release_percent=self.small_percent if small else self.release_percent, holders=self.holders(),
                                         **pc_said))
 
 

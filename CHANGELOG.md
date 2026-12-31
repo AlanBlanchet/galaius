@@ -6,6 +6,27 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- The program that shows your agents' work as they do it no longer takes their whole logs in memory when it starts: 2 GB for a dozen long runs, each time.
+  It gives way to a fresh one at most once an hour: with many long runs at work it could replace itself every minute.
+- Turns waiting on your computer follow the version installed: with many of them at once, the program holding them stayed for hours on the one it had
+  started with, and kept a director in line that the new one lets through.
+- An agent hands you what it made as its last act (`result_write`): a summary of 60 words at most in your app's language, and its files, each under
+  a name for you. One you could not read (an address, code, an id, another language, a file with no name) is refused with why.
+- A question says what its pictures ask of you (`ask_owner`, `kind`): pick one, keep several, or accept one thing or have it changed; a news only shows them.
+  Pictures that belong to no answer are refused. You can also answer « none of them », or pick one and say what to change, in one answer.
+- An agent whose conversation loaded its tools before a call carried a title starts other agents again: its call goes on, the agent called shows its role
+  alone, and the answer says how to give a title next time. A title given is still checked.
+- Your computer's agent limits (`GALAIUS_AGENT_…` in `config.env`) have one owner, the file: each launch reads them there. A limit you raised used to come
+  back down at the next launch, every program already running still carrying the value it had been started with. An environment sets only a limit the
+  file does not name. `galaius doctor` says when the agents' share of the processor is not the one you set, and when it holds them back while cores
+  stand free.
+- An agent's work handed to another model because its own had reached its limit keeps its turn in line: it no longer waits behind everything asked since.
+- An agent that only gives work out (a director, a production manager) takes no place on your computer and waits for none: it used to queue behind builds
+  while nobody it would have started had been asked yet.
+- Memory pauses the agents that use it: past 85 % of the agents' share, a turn that starts no build and no browser (a director, an agent with no shell) goes
+  on until 92 % (`GALAIUS_AGENT_MEMORY_SMALL_PERCENT`), as long as your computer itself is not short.
+- The server your agents and editors share for galaius's tools gives way to a fresh one once it has grown past 450 MB, whichever way its clients reach it: it
+  used to do so only with `native_mcp_relay` on, and could hold over 1 GB of the memory your agents wait for.
 - An agent that calls another says what that call is for, in six words at most and in the language of your app (`title`, on `agent_spawn`, `galaius
   agents spawn --title`, and a message that gives new work, `galaius agents send --title` included). The name of that work is no longer read off the
   first line of a task written for the agent: a title in another language, with a file's path, an id or code in it, is refused with what to change,

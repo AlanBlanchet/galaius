@@ -260,9 +260,10 @@ _RESET_IN_IN_TEXT = _key_pattern(_RESET_IN_KEYS, r"\d{1,7}")
 _ISO_INSTANT = re.compile(
     r"\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)")
 #: A reset said the way a person reads it, in a named zone: « resets 9pm (Europe/Paris) », « resets
-#: Oct 6, 12am (Europe/Paris) », « resets 3:30pm (UTC) » (Claude Code's own refusal line).
+#: Oct 6, 12am (Europe/Paris) », « resets 3:30pm (UTC) », and in another year « resets Jan 3, 2027, 8pm (Europe/Paris) »
+#: (Claude Code's own refusal line).
 _RESET_SPOKEN = re.compile(
-    r"\bresets\s+(?:(?P<month>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2}),?\s+)?(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<half>am|pm)"
+    r"\bresets\s+(?:(?P<month>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2}),?\s+(?:(?P<year>\d{4}),?\s+)?)?(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<half>am|pm)"
     r"\s*\((?P<zone>[A-Za-z_]+(?:/[A-Za-z_+\-]+)*)\)", re.IGNORECASE)
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 #: Longest first, so `seven_day_overage_included` is never read as a bare `seven_day`.
@@ -408,7 +409,7 @@ class Refusal(BaseModel):
     @staticmethod
     def _spoken_instant(found: re.Match[str], *, now: float) -> float | None:
         """The first instant matching a spoken reset no more than `SPOKEN_PAST` before `now` (a bare
-        hour: today or tomorrow; with a date: that date this year or next), in the zone it names."""
+        hour: today or tomorrow; with a date: that date in the year it names, else this year or next), in the zone it names."""
         try:
             zone = ZoneInfo(found["zone"])
         except (ZoneInfoNotFoundError, ValueError):
@@ -424,6 +425,8 @@ class Refusal(BaseModel):
                 # A date is this year's unless it lies more than half a year back (« Jan 2 » said on
                 # Dec 30): a date just gone stays this year's — already past, never a year's block.
                 month, day = _MONTHS.index(found["month"].lower()[:3]) + 1, int(found["day"])
+                if found["year"] is not None:
+                    return datetime(int(found["year"]), month, day, hour, minute, tzinfo=zone).timestamp()
                 moment = datetime(today.year, month, day, hour, minute, tzinfo=zone)
                 return (moment.replace(year=today.year + 1) if moment.timestamp() < now - 183 * 86400 else moment).timestamp()
         except ValueError:

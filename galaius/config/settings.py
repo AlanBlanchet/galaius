@@ -420,9 +420,8 @@ class Config(BaseSettings):
     # (`agent_queue.native_wanted`): every galaius process of the computer has to read the same one.
     agent_native_dispatcher: bool = False
     # Each MCP client of this computer talks to galaius through the native program (`galaius-front mcp relay`), a few MB, to the
-    # native server (`mcp serve`), which starts the Python one at the first call it does not answer itself; that one, once grown
-    # past `SharedServerSettings.retire_mb`, hands its clients to a fresh one. Off: the Python
-    # relay (`galaius.mcp_relay`), and a server that keeps what it grew to. Read when a relay starts, and by the server as it grows.
+    # native server (`mcp serve`), which starts the Python one at the first call it does not answer itself. Off: the Python
+    # relay (`galaius.mcp_relay`). Read when a relay starts.
     native_mcp_relay: bool = False
     # Where both native programs above are used while their own setting is off: project folders (each with what lies below it,
     # worktrees included) and run ids, comma-separated. A run's messages go by the folder it works in, a client by the one it
@@ -520,6 +519,9 @@ class Config(BaseSettings):
     # MemoryHigh: that throttle stalls every agent on reclaim (`galaius.agents.limits.ceiling`).
     agent_memory_soft_percent: Annotated[int, Field(ge=1, le=100)] = 85
     agent_memory_release_percent: Annotated[int, Field(ge=1, le=100)] = 80
+    # The share a small turn waits past instead (a role that only gives work out, a run served no shell and no browser: they take no
+    # place): what it adds is one program's 0.2 GB, and what it was held for is the builds and browsers of the others.
+    agent_memory_small_percent: Annotated[int, Field(ge=1, le=100)] = 92
     # The PC's free memory (`MemAvailable`) as a share of its RAM under which no agent turn starts, and the share it
     # waits for: the slice's own share misses what other programs hold (a container stack, the browser). 0: off.
     agent_pc_available_min_percent: Annotated[int, Field(ge=0, le=100)] = 15
