@@ -6,6 +6,9 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- No agent waits for ever for its place on your computer: past 45 minutes (`GALAIUS_AGENT_WAIT_MAX_MINUTES`) it goes ahead of every priority, the longest
+  waiting first. Only a turn your own message opens goes before it. Some waited over six hours while others kept passing them.
+- An agent that can never start leaves the line ten minutes after the one that asked for it was told why; it stayed there a day.
 - The program that shows your agents' work as they do it no longer takes their whole logs in memory when it starts: 2 GB for a dozen long runs, each time.
   It gives way to a fresh one at most once an hour: with many long runs at work it could replace itself every minute.
 - Turns waiting on your computer follow the version installed: with many of them at once, the program holding them stayed for hours on the one it had

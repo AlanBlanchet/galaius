@@ -137,6 +137,20 @@ def test_a_place_given_back_goes_to_no_child_that_gives_way_for_both(workers, gi
 
 
 @native
+def test_a_place_past_the_bound_goes_first_for_both(workers):
+    """The native program starts the head of the line as Python stored it: the bound, over every priority, is in that order."""
+    line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60, wait_max_minutes=45)
+    workers("a")
+    reg.shared_state_path(spawn_line.PRIORITY_STATE).write_text(json.dumps({"runs": {"raised": {"rank": [9]}}}))
+    for minutes, first in ((44, "raised"), (45, "late")):
+        with line._places() as places:
+            places[:] = [waiting(run_id).model_copy(update={"asked_at": time.time() - age * 60, "knows_bound": True}) for run_id, age in (("raised", 1), ("late", minutes))]
+        with line._places() as places:
+            assert [line._admits(places, None, first=place is places[0]) for place in places] == [True, False]
+        assert {run_id: native_verdict(line, run_id) for run_id in ("raised", "late")} == {run_id: "starts" if run_id == first else "places" for run_id in ("raised", "late")}
+
+
+@native
 @pytest.mark.parametrize("current, held", [(950, True), (500, False)])
 def test_the_native_memory_gate_holds_as_the_line_s(tmp_path, workers, current, held):
     cgroup = tmp_path / "slice"

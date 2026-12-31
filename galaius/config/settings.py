@@ -483,6 +483,9 @@ class Config(BaseSettings):
     agent_runs_last_projects: Annotated[tuple[str, ...], NoDecode] = ()
     # How long a run of those projects may wait before it takes back the rank it would have had without them.
     agent_runs_last_max_minutes: Annotated[float, Field(gt=0)] = 120.0
+    # How long any run waits for a place before it goes ahead of every rank and priority, the longest waiting first; only a turn the person's own
+    # message opens goes before it (`SpawnLine._overdue`).
+    agent_wait_max_minutes: Annotated[float, Field(gt=0)] = 45.0
     # Minutes a run's only activity may be waiting on other runs (`galaius agents wait`) before the run list flags it
     # (« attend 83da9bab depuis 14 min »): waiting on another agent, a run ends its turn and the reply resumes it.
     agent_waiting_flag_minutes: Annotated[float, Field(gt=0)] = PLACE_RULES.waiting_flag_minutes
