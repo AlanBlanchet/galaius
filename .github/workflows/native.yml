@@ -13,7 +13,8 @@ name: native
 # installer the same way (`desktop-windows-x86_64`), never red either, every Windows program file in it Authenticode-signed
 # when the repository names a signing backend (its step says which), and `desktop-macos` its Mac app
 # (`desktop-macos-arm64`), sealed with no publisher's name. Each says its package's size. `wheel` (the native front, three systems) is still
-# started by hand only (Actions → native → Run workflow).
+# started by hand only (Actions → native → Run workflow). `page` packs what a server needs to serve the screens as pages
+# (`rust/ui/page/pack.sh`), attested as one archive; it is refused past the size a phone should download.
 #
 # A job here holds `id-token: write`: whatever runs in it can get bytes attested as this workflow's, which computers take
 # as the native front or the window. So none restores a cache (any job of any workflow on main can write one) and every
@@ -208,6 +209,85 @@ jobs:
         run: |
           if [ "${{ steps.upload.outcome }}" = success ]; then said="window wheel built, attested and uploaded"; else said="NO window wheel from this run"; fi
           for package in desktop/galaius-desktop*; do case "$package" in *.sigstore.jsonl) ;; *) [ -f "$package" ] && printf '%s: %s bytes\n' "${package##*/}" "$(wc -c < "$package")" ;; esac; done | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '%s (%s)\n' "$said" "$OUTCOMES" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  page:
+    name: page (linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: The compiler its workspace names (rust/ui/rust-toolchain.toml)
+        id: compiler
+        continue-on-error: true
+        working-directory: rust/ui
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component rust-src --target wasm32-unknown-unknown --target x86_64-unknown-linux-musl
+
+      # The two programs that make a browser's one of it, each by its digest.
+      - name: The tools
+        id: tools
+        continue-on-error: true
+        run: |
+          mkdir "$RUNNER_TEMP/bindgen" "$RUNNER_TEMP/binaryen"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/bindgen.tgz" https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/binaryen.tgz" https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-linux.tar.gz
+          sha256sum --check - <<EOF
+          9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tgz
+          b5bf1f0eaf17c63ee588ff7a5954dc8f6ce2c26989051c66f24dfe9ece3e46db  $RUNNER_TEMP/binaryen.tgz
+          EOF
+          tar -xzf "$RUNNER_TEMP/bindgen.tgz" -C "$RUNNER_TEMP/bindgen" --strip-components=1
+          tar -xzf "$RUNNER_TEMP/binaryen.tgz" -C "$RUNNER_TEMP/binaryen" --strip-components=1
+
+      - name: Pack it
+        id: build
+        if: steps.compiler.outcome == 'success' && steps.tools.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 45
+        run: |
+          set -o pipefail
+          WASM_BINDGEN="$RUNNER_TEMP/bindgen/wasm-bindgen" WASM_OPT="$RUNNER_TEMP/binaryen/bin/wasm-opt" rust/ui/page/pack.sh "$RUNNER_TEMP/page" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p dist
+          cd "$RUNNER_TEMP/page"
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="$(git -C "$GITHUB_WORKSPACE" show -s --format=%cI HEAD)" -cf - -- * | gzip -9n > "$GITHUB_WORKSPACE/dist/galaius-page-linux-x86_64.tar.gz"
+
+      - name: Attest it
+        id: attest
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: dist/galaius-page-linux-x86_64.tar.gz
+
+      - name: Its attestation beside it
+        id: bundle
+        if: steps.attest.outcome == 'success'
+        continue-on-error: true
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" dist/galaius-page-linux-x86_64.tar.gz.sigstore.jsonl
+
+      - name: Upload
+        id: upload
+        if: steps.bundle.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: page-linux-x86_64
+          path: dist/galaius-page-*
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: What this run left
+        if: always()
+        env:
+          OUTCOMES: "compiler=${{ steps.compiler.outcome }} tools=${{ steps.tools.outcome }} build=${{ steps.build.outcome }} attest=${{ steps.attest.outcome }} upload=${{ steps.upload.outcome }}"
+        run: |
+          if [ "${{ steps.upload.outcome }}" = success ]; then said="page program packed, attested and uploaded"; else said="NO page program from this run"; fi
           printf '%s (%s)\n' "$said" "$OUTCOMES" | tee -a "$GITHUB_STEP_SUMMARY"
 
   desktop-windows:

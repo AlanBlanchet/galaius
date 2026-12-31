@@ -23,8 +23,14 @@ fn window() -> Window {
     web_sys::window().expect("a browser tab has a window")
 }
 
+/// Where the app stands on its server, as a page the server wrote names it (« » at its top, « /app » below it).
+fn base() -> Option<String> {
+    window().document()?.query_selector("meta[name=app-base]").ok().flatten()?.get_attribute("content")
+}
+
+/// A page the server wrote keeps its own copy, for whoever is signed in alone: nothing is kept beside it.
 fn storage() -> Option<web_sys::Storage> {
-    window().session_storage().ok().flatten()
+    if base().is_some() { None } else { window().session_storage().ok().flatten() }
 }
 
 impl From<JsValue> for Error {
@@ -50,16 +56,20 @@ fn send(call: Call) -> Result<js_sys::Promise, Error> {
     Ok(window().fetch_with_str_and_init(&call.url, &request))
 }
 
+/// One copy for every kind of answer: what is downloaded holds this once.
+fn answered(sent: Result<js_sys::Promise, Error>) -> Pending<Result<Reply, Error>> {
+    async move {
+        let answer: Response = JsFuture::from(sent?).await?.unchecked_into();
+        let status = answer.status();
+        let body = JsFuture::from(answer.array_buffer()?).await?;
+        Ok(Reply { status, body: js_sys::Uint8Array::new(&body).to_vec(), cookies: None, version: answer.headers().get("etag").ok().flatten() })
+    }
+    .boxed_local()
+}
+
 impl Transport for Web {
     fn call<T: Send + 'static>(&self, call: Call, read: impl FnOnce(Reply) -> Result<T, Error> + Send + 'static) -> Pending<Result<T, Error>> {
-        let sent = send(call);
-        async move {
-            let answer: Response = JsFuture::from(sent?).await?.unchecked_into();
-            let status = answer.status();
-            let body = JsFuture::from(answer.array_buffer()?).await?;
-            read(Reply { status, body: js_sys::Uint8Array::new(&body).to_vec(), cookies: None, version: answer.headers().get("etag").ok().flatten() })
-        }
-        .boxed_local()
+        answered(send(call)).map(|answer| answer.and_then(read)).boxed_local()
     }
 }
 
@@ -103,7 +113,7 @@ impl Platform for Web {
 
     /// The one that served the page.
     fn server(&self) -> Server {
-        Server::from(window().location().origin().unwrap_or_default())
+        Server::from(format!("{}{}", window().location().origin().unwrap_or_default(), base().unwrap_or_default()))
     }
 
     fn setting(&self, name: &str) -> Option<String> {

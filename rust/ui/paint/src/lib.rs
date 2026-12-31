@@ -22,7 +22,7 @@ pub struct Painter {
 }
 
 fn tint(colour: Colour) -> Rgba {
-    rgb(colour.light())
+    rgb(colour.value(false))
 }
 
 /// `sign` as the file its drawing is read from.
@@ -63,6 +63,8 @@ fn dressed(on: Div, style: &Style) -> Div {
         .when_some(style.share, |on, share| on.max_w(relative(share / 100.0)))
         .when_some(style.side, |on, side| on.size(px(side)).flex_none())
         .when_some(style.least, |on, least| on.min_h(px(least)))
+        .when(style.wraps, |on| on.flex_wrap())
+        .when(style.lines > 0, |on| on.line_clamp(usize::from(style.lines)))
         .when(style.mono, |on| on.font_family("monospace"))
 }
 
@@ -103,12 +105,19 @@ impl Painter {
                 let style = look.style(self.wide);
                 svg().data(&drawn(*sign)).flex_none().size(px(style.side.unwrap_or(16.0))).text_color(tint(style.ink.unwrap_or(Colour::Text))).into_any_element()
             }
+            Node::Picture(picture) => {
+                let style = picture.look.style(self.wide);
+                img(SharedString::from(picture.address.clone())).size(px(style.side.unwrap_or(156.0))).object_fit(ObjectFit::Cover).into_any_element()
+            }
             Node::Field(field) => dressed(div(), &field.look.style(self.wide)).child((self.field)(field)).into_any_element(),
         }
     }
 
     pub fn block(&self, block: &Block) -> AnyElement {
         let style = block.look.style(self.wide);
+        if style.only.is_some_and(|only| only != self.wide) {
+            return div().into_any_element();
+        }
         let on = dressed(div(), &style);
         let on = match block.role {
             Role::List | Role::Numbered => on.children(block.kids.iter().enumerate().map(|(at, kid)| {

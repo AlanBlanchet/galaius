@@ -10,35 +10,58 @@ use crate::sign::Sign;
 pub enum Press {
     /// The work of a request, step by step, by its row's key.
     Work(String),
+    /// The agents of the conversation; what is seldom asked.
+    Agents,
+    More,
+    /// What stands over the conversation leaves.
+    Shut,
     /// The words of an answer to the clipboard, by its row's key.
     Copy(String),
-    /// The older page, asked again after its read failed.
+    /// The older page, or the agents, asked again after their read failed.
     Older,
+    Reread,
     /// A message that did not leave, by its key.
     Again(String),
+    /// Files to join to his message; one of them taken off, by its key.
+    Attach,
+    Detach(String),
     Send,
 }
 
 impl Press {
     pub fn word(&self) -> String {
-        match self {
-            Self::Work(key) => format!("work {key}"),
-            Self::Copy(key) => format!("copy {key}"),
-            Self::Again(key) => format!("again {key}"),
-            Self::Older => "older".into(),
-            Self::Send => "send".into(),
-        }
+        let (word, key) = match self {
+            Self::Work(key) => ("work", key.as_str()),
+            Self::Copy(key) => ("copy", key.as_str()),
+            Self::Again(key) => ("again", key.as_str()),
+            Self::Detach(key) => ("detach", key.as_str()),
+            Self::Agents => ("agents", ""),
+            Self::More => ("more", ""),
+            Self::Shut => ("shut", ""),
+            Self::Older => ("older", ""),
+            Self::Reread => ("reread", ""),
+            Self::Attach => ("attach", ""),
+            Self::Send => ("send", ""),
+        };
+        [word, key].join(" ")
     }
 
     pub fn of(word: &str) -> Option<Self> {
-        match word.split_once(' ') {
-            Some(("work", key)) => Some(Self::Work(key.into())),
-            Some(("copy", key)) => Some(Self::Copy(key.into())),
-            Some(("again", key)) => Some(Self::Again(key.into())),
-            None if word == "older" => Some(Self::Older),
-            None if word == "send" => Some(Self::Send),
-            _ => None,
-        }
+        let (word, key) = word.split_once(' ')?;
+        Some(match word {
+            "work" => Self::Work(key.into()),
+            "copy" => Self::Copy(key.into()),
+            "again" => Self::Again(key.into()),
+            "detach" => Self::Detach(key.into()),
+            "agents" => Self::Agents,
+            "more" => Self::More,
+            "shut" => Self::Shut,
+            "older" => Self::Older,
+            "reread" => Self::Reread,
+            "attach" => Self::Attach,
+            "send" => Self::Send,
+            _ => return None,
+        })
     }
 }
 
@@ -78,6 +101,15 @@ pub enum Node {
     Words(Vec<Run>),
     Sign(Sign, Look),
     Field(Field),
+    Picture(Picture),
+}
+
+/// A picture he can look at, by its address.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Picture {
+    pub look: Look,
+    pub address: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -87,6 +119,8 @@ pub struct Block {
     /// Its identity among its siblings, across versions of the screen.
     pub key: Option<String>,
     pub press: Option<Press>,
+    /// The address a press on it opens: another screen of the app, or a file.
+    pub goes: Option<String>,
     /// What it is called, when its words do not say it.
     pub name: Option<&'static str>,
     pub kids: Vec<Node>,
@@ -120,6 +154,16 @@ impl Block {
 
     pub fn press(mut self, press: Press) -> Self {
         self.press = Some(press);
+        self
+    }
+
+    pub fn goes(mut self, address: impl Into<String>) -> Self {
+        self.goes = Some(address.into());
+        self
+    }
+
+    pub fn named(mut self, name: &'static str) -> Self {
+        self.name = Some(name);
         self
     }
 

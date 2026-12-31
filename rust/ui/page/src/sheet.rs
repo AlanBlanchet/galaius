@@ -2,9 +2,9 @@
 
 use std::fmt::Write as _;
 
-use galaius_screen::conversation::Conversation;
+use galaius_screen::conversation::{Conversation, Part};
 use galaius_screen::look::{Along, Colour, Look, Place, Style, WIDE};
-use galaius_screen::node::{Block, Node};
+use galaius_screen::sign::Sign;
 
 use crate::html;
 
@@ -20,9 +20,12 @@ fn four(sides: [f32; 4]) -> String {
     sides.map(px).join(" ")
 }
 
-/// The CSS of `style`.
-fn declarations(style: &Style) -> String {
+/// The CSS of `style`, in a place `wide` or not.
+fn declarations(style: &Style, wide: bool) -> String {
     let mut out = String::new();
+    if style.only.is_some_and(|only| only != wide) {
+        return "display:none;".into();
+    }
     let mut say = |name: &str, value: String| {
         let _ = write!(out, "{name}:{value};");
     };
@@ -59,60 +62,95 @@ fn declarations(style: &Style) -> String {
     if style.mono { say("font-family", "ui-monospace,monospace".into()) }
     if style.turns { say("animation", "turn 1s linear infinite".into()) }
     if style.slides { say("overflow-x", "auto".into()) }
+    if style.wraps { say("flex-wrap", "wrap".into()) }
+    if style.lines > 0 {
+        say("display", "-webkit-box".into());
+        say("-webkit-box-orient", "vertical".into());
+        say("-webkit-line-clamp", style.lines.to_string());
+        say("overflow", "hidden".into());
+    }
     out
 }
 
 /// What every painted page needs once: the page's own bones, no screen's look.
-const BONES: &str = "*{box-sizing:border-box}html,body{margin:0;height:100%}body{font-family:Rubik,'Segoe UI',sans-serif;-webkit-text-size-adjust:100%}\
+const BONES: &str = "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}html,body{margin:0;height:100%;overflow:hidden}body{font-family:Rubik,'Segoe UI',sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}\
 p,h2,h3,h4,ul,ol,blockquote,pre{margin:0;padding:0;font:inherit}ul,ol{list-style-position:outside}ul{list-style-type:disc}li{display:list-item!important}\
 button{appearance:none;border:0;padding:0;margin:0;background:none;color:inherit;font:inherit;text-align:inherit;cursor:pointer}\
 textarea::placeholder{color:var(--c4);opacity:1}textarea{appearance:none;border:0;outline:0;background:none;color:inherit;font:inherit;resize:none;width:100%;field-sizing:content;max-height:30vh}\
-span{white-space:pre-wrap;overflow-wrap:anywhere}svg{fill:currentColor;display:block}a{color:var(--c6)}b{font-weight:600}code{font:.9em ui-monospace,monospace}\
-table{border-collapse:collapse}table,tr,td,th{text-align:left;vertical-align:top}table{display:block!important}tr{display:table-row!important}td,th{display:table-cell!important}\
+span{white-space:pre-wrap;overflow-wrap:anywhere}svg{fill:currentColor;display:block}a{color:var(--c6)}a[class]{color:inherit;text-decoration:none}b{font-weight:600}code{font:.9em ui-monospace,monospace}\
+img{object-fit:cover;display:block}table{border-collapse:collapse}table,tr,td,th{text-align:left;vertical-align:top}table{display:block!important}tr{display:table-row!important}td,th{display:table-cell!important}.signs{display:none}\
 @keyframes turn{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}:focus-visible{outline:2px solid var(--c6);outline-offset:2px}";
 
 /// The whole style sheet.
 pub fn css() -> String {
-    let mut out = String::from(":root{");
-    for one in Colour::ALL {
-        let _ = write!(out, "--c{}:#{:06x};", one as usize, one.light());
+    let mut out = String::new();
+    for (root, dark) in [(":root{color-scheme:light;", false), (":root[data-theme=dark]{color-scheme:dark;", true)] {
+        out.push_str(root);
+        for one in Colour::ALL {
+            let _ = write!(out, "--c{}:#{:06x};", *one as usize, one.value(dark));
+        }
+        out.push('}');
     }
-    let _ = write!(out, "}}{BONES}");
+    out.push_str(BONES);
     let mut wide = String::new();
     for look in Look::ALL.iter().filter(|look| **look != Look::Plain) {
-        let (narrow, large) = (declarations(&look.style(false)), declarations(&look.style(true)));
+        let (narrow, large) = (declarations(&look.style(false), false), declarations(&look.style(true), true));
         let _ = write!(out, ".l{}{{{narrow}}}", *look as usize);
         if large != narrow {
             let _ = write!(wide, ".l{}{{{large}}}", *look as usize);
         }
     }
-    // The rows: they open at their end and stay there with no program; a row out of sight is not laid out.
-    let _ = write!(out, "@media(min-width:{WIDE}px){{{wide}}}\
-        #screen{{height:100dvh}}#scroll{{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column-reverse;overscroll-behavior:contain;overflow-anchor:none}}\
-        #rows>*{{content-visibility:auto;contain-intrinsic-size:auto 160px}}#rows,.dock{{width:100%;margin-inline:auto;flex:none}}");
+    // The rows open at their end and stay there with no program; one out of sight is not laid out. What stands over them
+    // covers them, and they keep their place under it.
+    let _ = write!(
+        out,
+        "@media(min-width:{WIDE}px){{{wide}}}\
+        #screen{{position:fixed;inset:0 0 auto;height:var(--high,100dvh)}}#middle{{flex:1 1 0;min-height:0;position:relative}}\
+        #scroll,#over{{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-anchor:none}}\
+        #scroll{{display:flex;flex-direction:column-reverse}}#over:empty,#joined:empty{{display:none}}#over{{padding-inline:max({0}px,50% - {1}px)!important;max-width:none!important}}\
+        #over.come{{animation:come .16s ease-out}}@keyframes come{{from{{opacity:0;transform:translateY(8px)}}}}\
+        #rows>*,#over>*{{content-visibility:auto;contain-intrinsic-size:auto 160px;flex:none}}#over>*{{contain-intrinsic-size:auto 44px}}\
+        #rows,.dock{{width:100%;margin-inline:auto;flex:none}}#bar{{border-top:1px solid var(--c{2});padding-bottom:env(safe-area-inset-bottom)}}",
+        12,
+        1134 / 2 - 24,
+        Colour::Line as usize,
+    );
     out
 }
 
-/// Where the page reads on, for the program that takes it over.
-#[derive(Debug, Clone, Default)]
-pub struct Facts {
-    /// Whose workspace it is in, and the run it is.
-    pub workspace: String,
-    pub run: String,
+/// Every sign once, by its number: a drawing in the page names it.
+fn signs() -> String {
+    let mut out = String::from("<svg class=signs>");
+    for sign in Sign::ALL {
+        let _ = write!(out, "<symbol id=s{} viewBox=\"0 0 24 24\">", sign as usize);
+        for (path, opaque) in sign.paths() {
+            let _ = write!(out, "<path opacity={} d=\"{path}\"/>", f32::from(*opaque) / 100.0);
+        }
+        out.push_str("</symbol>");
+    }
+    out + "</svg>"
 }
 
-/// The files the page asks for.
-#[derive(Debug, Clone, Default)]
+/// The files a page asks for, as one build of the program names them.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
 pub struct Files {
+    pub version: String,
     pub script: String,
     pub program: String,
     pub letters: String,
+    pub worker: String,
+    /// The addresses the worker answers for.
+    pub scope: String,
 }
 
-fn text(node: impl Into<Node>) -> String {
-    let mut out = String::new();
-    html::write(&mut out, &node.into());
-    out
+/// What the server says of one answer.
+#[derive(Debug, Clone, Default)]
+pub struct Answer {
+    /// The proof each script and style of the page carries, fresh each time.
+    pub nonce: String,
+    /// Tells this sign-in from every other; empty: nothing of it is kept on the device.
+    pub keep: String,
 }
 
 fn escaped(value: &str) -> String {
@@ -121,34 +159,58 @@ fn escaped(value: &str) -> String {
     out
 }
 
+/// A script as it is sent: without its comments and its margins.
+fn script(written: &str) -> String {
+    written.lines().map(str::trim).filter(|line| !line.starts_with("//")).collect::<Vec<_>>().join("\n")
+}
+
 /// The page: its words first, its program after them.
-pub fn page(shown: &Conversation, facts: &Facts, files: &Files) -> String {
-    let rows: Vec<Block> = shown.rows();
-    let title = escaped(&shown.title);
-    let mut out = format!("<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1,interactive-widget=resizes-content\"><title>{title}</title>");
+pub fn page(shown: &Conversation, files: &Files, answer: &Answer) -> String {
+    let facts = &shown.facts;
+    let (nonce, root) = (escaped(&answer.nonce), escaped(&facts.root));
+    let part = |part: Part| html::rows(&shown.part(part));
+    // The app's own name of where it stands, read by every program of its pages.
+    let mut out = format!(
+        "<!doctype html><html lang={}><meta charset=utf-8><script nonce=\"{nonce}\" data-keep=\"{}\">{}</script>\
+         <meta name=viewport content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=app-base content=\"{root}\"><link rel=icon type=image/png href=\"{root}/icons/icon-192.png\"><title>{}</title>",
+        if facts.english { "en" } else { "fr" },
+        escaped(&answer.keep),
+        script(include_str!("head.js")),
+        escaped(&facts.title),
+    );
     if !files.letters.is_empty() {
-        let _ = write!(out, "<link rel=preload as=font type=font/woff2 crossorigin href=\"{0}\"><style>@font-face{{font-family:Rubik;src:url({0}) format('woff2');font-weight:300 900;font-display:swap}}</style>", files.letters);
+        let letters = escaped(&files.letters);
+        let _ = write!(out, "<link rel=preload as=font type=font/woff2 crossorigin href=\"{letters}\"><style nonce=\"{nonce}\">@font-face{{font-family:Rubik;src:url(\"{letters}\") format('woff2');font-weight:300 900;font-display:swap}}</style>");
     }
+    let mut kept = String::new();
+    html::attribute(&mut kept, "data-facts", &serde_json::to_string(facts).unwrap_or_default());
+    for (name, value) in [("data-keep", &answer.keep), ("data-version", &files.version), ("data-script", &files.script), ("data-program", &files.program), ("data-worker", &files.worker), ("data-scope", &files.scope), ("data-today", &facts.today)] {
+        html::attribute(&mut kept, name, value);
+    }
+    let mut dock = String::new();
+    html::write(&mut dock, &shown.dock().into());
     let _ = write!(
         out,
-        "<style>{}</style><body><main id=screen class=l{} data-title=\"{}\" data-agent=\"{}\" data-clock={} data-works={} data-workspace=\"{}\" data-run=\"{}\">{}<div id=scroll><div id=rows class=l{}>{}</div></div><div class=\"dock l{}\">{}</div></main>",
+        "<style nonce=\"{nonce}\">{}</style><body>{}<main id=screen class=l{}{kept}><header id=head>{}</header>\
+         <div id=middle><div id=scroll><div id=rows class=l{}>{}</div></div><div id=over class=l{}>{}</div></div>\
+         <div class=\"dock l{}\"><div id=joined class=l{}>{}</div>{dock}</div><nav id=bar class=l{}>{}</nav></main>",
         css(),
+        signs(),
         Look::Screen as usize,
-        escaped(&shown.title),
-        escaped(&shown.agent),
-        shown.clock,
-        shown.works,
-        escaped(&facts.workspace),
-        escaped(&facts.run),
-        text(shown.head()),
+        part(Part::Head),
         Look::Rows as usize,
-        html::rows(&rows),
+        part(Part::Rows),
+        Look::Over as usize,
+        part(Part::Over),
         Look::Dock as usize,
-        shown.dock().kids.into_iter().map(text).collect::<String>(),
+        Look::Shelf as usize,
+        part(Part::Joined),
+        Look::Bar as usize,
+        part(Part::Bar),
     );
     // Once the words are shown, never before: the program takes no time from the first picture.
     if !files.script.is_empty() {
-        let _ = write!(out, "<script>requestAnimationFrame(()=>setTimeout(async()=>{{const page=await import(\"{0}\");await page.default({{module_or_path:\"{1}\"}});performance.mark(\"ready\");navigator.serviceWorker?.register(\"/sw.js\")}}))</script>", files.script, files.program);
+        let _ = write!(out, "<script nonce=\"{nonce}\">{}</script>", script(include_str!("foot.js")));
     }
     out
 }

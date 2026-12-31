@@ -13,7 +13,7 @@ use crate::client::{Error, Server, Session};
 use crate::tokens::Theme;
 use crate::words::Language;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "calls"))]
 mod native;
 #[cfg(not(target_family = "wasm"))]
 pub mod saved;
@@ -22,7 +22,7 @@ mod web;
 
 #[cfg(not(target_family = "wasm"))]
 pub use crate::host::app as opener;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "calls"))]
 pub use native::{send_now, Native as Here};
 #[cfg(target_family = "wasm")]
 pub use web::{opener, Web as Here};

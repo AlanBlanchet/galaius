@@ -11,7 +11,7 @@ use galaius_ui_core::tokens::Theme;
 use galaius_ui_core::words::Language;
 
 use super::{Place, Talk};
-use crate::conversation::Conversation;
+use crate::conversation::{Conversation, Over, Part};
 use crate::node::{Block, Press};
 
 /// A server of one conversation: two older pages, a newest one, and what is written to it.
@@ -24,6 +24,10 @@ struct Served {
     /// Refuses the writes, or the older pages.
     refuses: bool,
     tears: bool,
+    /// The status it answers the first page with (0: it answers).
+    shuts: u16,
+    /// What its messages say they carry.
+    carried: usize,
     /// The keys of the messages taken, and whether they were told back.
     taken: Vec<(String, String)>,
     told: usize,
@@ -44,7 +48,11 @@ impl Transport for Here {
             if served.refuses {
                 return Box::pin(std::future::ready(read(Reply { status: 503, ..Reply::default() })));
             }
+            if path.contains("/files?name=") {
+                return Box::pin(std::future::ready(read(Reply { status: 200, body: br#"{"key":"f1","name":"a.txt"}"#.to_vec(), ..Reply::default() })));
+            }
             let said: serde_json::Value = serde_json::from_slice(said).unwrap();
+            served.carried += said["files"].as_array().map_or(0, Vec::len);
             let key = call.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key")).map(|(_, key)| key.clone()).unwrap();
             served.taken.push((key, said["text"].as_str().unwrap().to_owned()));
             "{}".to_owned()
@@ -53,6 +61,13 @@ impl Transport for Here {
                 return Box::pin(std::future::ready(read(Reply { status: 502, ..Reply::default() })));
             }
             if path.contains("before=200") { format!(r#"{{"items":[{}],"before":100}}"#, line("final", "b", "two", "")) } else { format!(r#"{{"items":[{}]}}"#, line("final", "a", "one", "")) }
+        } else if path.ends_with("/agents") {
+            r#"[{"run_id":"a1","name":"task","role":"maker","status":"working"}]"#.to_owned()
+        } else if path.contains("events?page=") && served.shuts > 0 {
+            let status = served.shuts;
+            return Box::pin(std::future::ready(Err(Error::refusal(status, b"{}"))));
+        } else if path.ends_with("/project-conversations/") {
+            r#"{"run_id":"","title":"T","state":"done","started_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z","at_work":["a1"]}"#.to_owned()
         } else if path.contains("events?page=") {
             format!(r#"{{"events":{{"cursor":300,"before":200,"items":[{}]}}}}"#, line("final", "c", "three", ""))
         } else {
@@ -116,7 +131,9 @@ struct Window(Rc<Seen>);
 #[derive(Default)]
 struct Seen {
     work: RefCell<Vec<Pending<()>>>,
-    keys: RefCell<Vec<String>>,
+    keys: RefCell<HashMap<&'static str, Vec<String>>>,
+    address: RefCell<Vec<Over>>,
+    gone: RefCell<bool>,
     near: RefCell<bool>,
     copied: RefCell<String>,
     field: RefCell<String>,
@@ -136,7 +153,11 @@ impl Window {
     }
 
     fn rows(&self) -> Vec<String> {
-        self.0.keys.borrow().clone()
+        self.part("rows")
+    }
+
+    fn part(&self, part: &str) -> Vec<String> {
+        self.0.keys.borrow().get(part).cloned().unwrap_or_default()
     }
 }
 
@@ -152,8 +173,17 @@ impl Place for Window {
     fn runs(&self, work: Pending<()>) {
         self.0.work.borrow_mut().push(work);
     }
-    fn draws(&self, rows: &[Block]) {
-        *self.0.keys.borrow_mut() = rows.iter().filter_map(|row| row.key.clone()).collect();
+    fn draws(&self, part: Part, blocks: &[Block]) {
+        self.0.keys.borrow_mut().insert(part.name(), blocks.iter().filter_map(|block| block.key.clone()).collect());
+    }
+    fn stands(&self, over: Over) {
+        self.0.address.borrow_mut().push(over);
+    }
+    fn picks(&self) -> Pending<Vec<(String, Vec<u8>)>> {
+        Box::pin(std::future::ready(vec![("a.txt".into(), b"abc".to_vec())]))
+    }
+    fn gone(&self) {
+        *self.0.gone.borrow_mut() = true;
     }
     fn near_top(&self) -> bool {
         *self.0.near.borrow()
@@ -181,7 +211,7 @@ impl Place for Window {
 }
 
 fn opened(here: &Here, window: &Window) -> Talk<Here, Window> {
-    let talk = Talk::new(here.clone(), window.clone(), "w".into(), "r".into(), Conversation::default());
+    let talk = Talk::new(here.clone(), window.clone(), Conversation::default());
     talk.begins();
     window.settles();
     talk
@@ -232,7 +262,7 @@ fn a_message_that_did_not_leave_loses_nothing_and_leaves_once() {
 #[test]
 fn nothing_is_sent_before_it_is_read_and_a_copy_is_the_answers_own_words() {
     let (here, window) = (Here::default(), Window::default());
-    let talk = Talk::new(here.clone(), window.clone(), "w".into(), "r".into(), Conversation::default());
+    let talk = Talk::new(here.clone(), window.clone(), Conversation::default());
     window.writes("early");
     talk.pressed(&Press::Send);
     assert_eq!(window.written(), "early");
@@ -242,4 +272,39 @@ fn nothing_is_sent_before_it_is_read_and_a_copy_is_the_answers_own_words() {
     talk.pressed(&Press::Send);
     window.settles();
     assert_eq!((window.0.copied.borrow().as_str(), here.0.lock().unwrap().taken.len()), ("three", 1));
+}
+
+#[test]
+fn what_he_opens_over_it_is_in_the_address_and_leaves_the_conversation_where_it_was() {
+    let (here, window) = (Here::default(), Window::default());
+    let talk = opened(&here, &window);
+    let rows = window.rows();
+    talk.pressed(&Press::Agents);
+    window.settles();
+    assert_eq!((window.part("over"), window.rows()), (vec!["title".to_owned(), "agent-a1".into()], rows));
+    // Where it stood, said by the address itself, is not written there again.
+    talk.stands(Over::Nothing, true);
+    assert_eq!((window.part("over").len(), window.0.address.borrow().clone()), (0, vec![Over::Agents]));
+}
+
+#[test]
+fn a_file_he_picks_leaves_with_his_message() {
+    let (here, window) = (Here::default(), Window::default());
+    let talk = opened(&here, &window);
+    talk.pressed(&Press::Attach);
+    window.settles();
+    assert_eq!(window.part("joined").len(), 1);
+    talk.pressed(&Press::Send);
+    window.settles();
+    assert_eq!((window.part("joined").len(), here.0.lock().unwrap().carried), (0, 1));
+}
+
+#[test]
+fn a_conversation_that_is_not_his_any_more_leaves_the_screen_and_a_server_away_does_not() {
+    for (status, gone) in [(401, true), (403, true), (404, true), (503, false)] {
+        let (here, window) = (Here::default(), Window::default());
+        here.0.lock().unwrap().shuts = status;
+        opened(&here, &window);
+        assert_eq!(*window.0.gone.borrow(), gone, "{status}");
+    }
 }

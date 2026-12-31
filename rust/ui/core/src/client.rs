@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::api::{Bootstrap, FirstPage, OldPage, StreamPage};
+use crate::api::{instant, Bootstrap, FirstPage, OldPage, StreamPage};
 use crate::platform::{Call, Kept, Pending, Platform, Reply, Store};
 use crate::shelf::{Shelf, Slot};
 use crate::state::Snapshot;
@@ -156,6 +156,7 @@ pub struct Session {
     pub cookie: String,
     pub token: String,
     pub csrf_token: String,
+    #[serde(deserialize_with = "instant")]
     pub expires_at: DateTime<Utc>,
 }
 
@@ -212,6 +213,7 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 #[derive(Debug, Deserialize)]
 struct Renewal {
     csrf_token: String,
+    #[serde(deserialize_with = "instant")]
     session_expires_at: DateTime<Utc>,
 }
 
@@ -238,15 +240,19 @@ impl Body {
     /// Its method, its type, its bytes.
     fn sent(self) -> (&'static str, Option<&'static str>, Vec<u8>) {
         match self {
-            Self::Json(value) => ("POST", Some("application/json"), value.to_string().into_bytes()),
-            Self::Put(value) => ("PUT", Some("application/json"), value.to_string().into_bytes()),
-            Self::Patch(value) => ("PATCH", Some("application/json"), value.to_string().into_bytes()),
+            Self::Json(value) => ("POST", Some("application/json"), bytes_of(&value)),
+            Self::Put(value) => ("PUT", Some("application/json"), bytes_of(&value)),
+            Self::Patch(value) => ("PATCH", Some("application/json"), bytes_of(&value)),
             Self::File(bytes) => ("PUT", Some("application/octet-stream"), bytes),
             Self::Sound(bytes) => ("POST", Some("audio/wav"), bytes),
             Self::Empty => ("POST", None, Vec::new()),
             Self::Delete => ("DELETE", None, Vec::new()),
         }
     }
+}
+
+fn bytes_of(value: &serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap_or_default()
 }
 
 /// One question to the server: where it is asked, and the type of its answer. A read by default; one with a `body` is a
@@ -534,7 +540,7 @@ impl<P: Platform> Client<P> {
         match (self.ask(FirstPage { workspace: workspace.clone(), run: run.clone() }).await, machine) {
             (Err(error), Some(machine)) if error.status() == Some(404) => {
                 let events = self.ask(OldPage { workspace, machine: machine.clone(), run }).await?;
-                Ok(StreamPage { machine_id: Some(machine), events })
+                Ok(StreamPage { run_id: String::new(), machine_id: Some(machine), events })
             }
             (read, _) => read,
         }

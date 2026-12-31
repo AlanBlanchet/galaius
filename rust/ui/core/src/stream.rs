@@ -119,7 +119,7 @@ mod tests {
     fn a_followed_run_asks_on_from_where_its_last_answer_ended() {
         let window = |cursor: i64, seen: Option<&str>| StreamWindow { cursor: Some(cursor), items: vec![], transcript: vec![], seen: seen.map(str::to_owned), before: None, transcript_before: None };
         let mut place = None;
-        assert!(matches!(Update::opened("r", StreamPage { machine_id: Some("m".into()), events: window(9, Some("s1")) }, &mut place), Update::Opened { .. }));
+        assert!(matches!(Update::opened("r", StreamPage { run_id: String::new(), machine_id: Some("m".into()), events: window(9, Some("s1")) }, &mut place), Update::Opened { .. }));
         assert_eq!(place, Some((Channel::Pc("m".into()), 9, Some("s1".into()))));
         assert!(matches!(Update::next("r", window(12, None), &mut place), Update::More { .. }));
         assert_eq!(place, Some((Channel::Pc("m".into()), 12, Some("s1".into()))), "a read without a mark keeps the last one");

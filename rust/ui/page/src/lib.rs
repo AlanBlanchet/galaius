@@ -3,6 +3,8 @@
 
 pub mod html;
 #[cfg(not(target_family = "wasm"))]
+pub mod drawn;
+#[cfg(not(target_family = "wasm"))]
 pub mod sheet;
 
 #[cfg(target_family = "wasm")]

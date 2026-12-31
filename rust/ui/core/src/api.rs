@@ -41,6 +41,7 @@ pub struct Bootstrap {
     pub workspaces: Vec<Workspace>,
     pub current_workspace_id: String,
     pub csrf_token: String,
+    #[serde(deserialize_with = "instant")]
     pub session_expires_at: DateTime<Utc>,
 }
 
@@ -233,7 +234,7 @@ impl TranscriptItem {
     /// It under a name: its own, or, from a server (or a page kept) that names none, what it is made of.
     pub(crate) fn named(mut self) -> Self {
         if self.id.is_empty() {
-            self.id = format!("{:?}:{}:{}:{}:{}", self.kind, self.at, self.tool.as_deref().unwrap_or_default(), self.input, self.text);
+            self.id = format!("{:?}:{:x}:{}:{}:{}", self.kind, self.at.to_bits(), self.tool.as_deref().unwrap_or_default(), self.input, self.text);
         }
         self
     }
@@ -487,6 +488,9 @@ pub struct ConversationCount {
 /// (`machine_id`: one of his PCs; null: the server's mirror).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct StreamPage {
+    /// The run it is the page of: a conversation goes on through several.
+    #[serde(default)]
+    pub run_id: String,
     #[serde(default)]
     pub machine_id: Option<String>,
     pub events: StreamWindow,
@@ -748,6 +752,43 @@ impl Worker {
         let said = self.task.as_deref().unwrap_or(if self.role.is_some() && self.role.as_ref() != Some(&self.name) { &self.name } else { "" });
         said.split_once(" — /").map_or(said, |(said, _)| said)
     }
+}
+
+/// A date as the server writes it (« 2026-12-31T01:45:00.5Z », « …+01:00 »), read by its digits: a page carries no other reader of
+/// dates for the one it needs.
+pub(crate) fn instant<'de, D: serde::Deserializer<'de>>(read: D) -> Result<DateTime<Utc>, D::Error> {
+    let said = String::deserialize(read)?;
+    written(&said).ok_or_else(|| serde::de::Error::custom("not a date"))
+}
+
+fn written(said: &str) -> Option<DateTime<Utc>> {
+    // « +262142-12-31 »: a year of more than four digits (the last date there is) carries its sign.
+    let (year, said) = match said.strip_prefix('+') {
+        Some(long) => long.split_at_checked(long.find('-')?)?,
+        None => said.split_at_checked(4)?,
+    };
+    let year = Some(year).filter(|year| year.bytes().all(|one| one.is_ascii_digit()))?.parse().ok()?;
+    let number = |from: usize, to: usize| said.get(from..to).filter(|digits| digits.bytes().all(|one| one.is_ascii_digit()))?.parse::<u32>().ok();
+    let marks = said.as_bytes();
+    if marks.len() < 16 || (marks[0], marks[3], marks[9], marks[12]) != (b'-', b'-', b':', b':') || !matches!(marks[6], b'T' | b't' | b' ') {
+        return None;
+    }
+    let day = chrono::NaiveDate::from_ymd_opt(year, number(1, 3)?, number(4, 6)?)?;
+    let rest = said.get(15..)?;
+    let zone = rest.trim_start_matches(|one: char| one == '.' || one.is_ascii_digit());
+    let digits = rest[..rest.len() - zone.len()].trim_start_matches('.');
+    let nanos = digits.bytes().chain(std::iter::repeat(b'0')).take(9).fold(0, |held, digit| held * 10 + u32::from(digit - b'0'));
+    let at = day.and_hms_nano_opt(number(7, 9)?, number(10, 12)?, number(13, 15)?, nanos)?.and_utc();
+    let ahead = match (zone, zone.as_bytes()) {
+        ("Z" | "z", _) => 0,
+        (_, [sign @ (b'+' | b'-'), _, _, b':', _, _]) => {
+            let from = said.len() - 5;
+            let minutes = i64::from(number(from, from + 2)? * 60 + number(from + 3, from + 5)?);
+            if *sign == b'+' { minutes } else { -minutes }
+        }
+        _ => return None,
+    };
+    at.checked_sub_signed(chrono::Duration::try_minutes(ahead)?)
 }
 
 /// A moment, in seconds since 1970 or as a date.
@@ -1318,6 +1359,16 @@ mod tests {
         let ended = |text: &str| TranscriptItem { at: 1.0, kind: ItemKind::Final, text: text.into(), tool: None, input: String::new(), message_id: None, media: vec![], ..Default::default() };
         assert_eq!(["", " [no reply]\n", "No.", "[no reply] but"].map(|text| ended(text).silent()), [true, true, false, false]);
         assert_eq!(["Sent.\n\n[no reply]\n", "One.\nTwo.", "[no reply]"].map(|text| ended(text).plain().text), ["Sent.", "One.\nTwo.", "[no reply]"]);
+    }
+
+    #[test]
+    fn a_date_reads_as_the_library_reads_it_and_what_is_none_is_refused() {
+        for said in ["2026-12-31T01:45:00Z", "2099-01-01T00:00:00.123456Z", "2026-02-28T23:59:59.5+01:30", "2024-02-29T00:00:00-05:00", "2026-12-31 01:45:00.000000001Z", "+262142-12-31T23:59:59.999999999Z", "+12026-01-02T03:04:05Z"] {
+            assert_eq!(super::written(said), said.parse::<DateTime<Utc>>().ok(), "{said}");
+        }
+        for none in ["", "2026-12-31", "2026-12-31T01:45:00", "2026-02-30T00:00:00Z", "2026-12-31T25:00:00Z", "2026-12-31T01:45:00é", "20é6-12-31T01:45:00Z", "2026-12-31T01:45:00+0100", "+-12-31T01:45:00Z", "+99999999999-12-31T01:45:00Z", "+2026"] {
+            assert_eq!(super::written(none), None, "{none}");
+        }
     }
 
     #[test]

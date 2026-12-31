@@ -4,7 +4,7 @@
 pub mod ahead;
 pub mod api;
 pub mod client;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "calls"))]
 pub mod comeback;
 pub mod host;
 pub mod identity;
@@ -14,7 +14,7 @@ pub mod places;
 pub mod platform;
 pub mod reads;
 pub mod shelf;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "calls"))]
 pub mod signin;
 pub mod signing;
 pub mod state;

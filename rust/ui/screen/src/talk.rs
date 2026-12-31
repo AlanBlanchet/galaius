@@ -4,14 +4,19 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use galaius_ui_core::api::{Before, Channel, Message};
-use galaius_ui_core::client::{random, Client};
+use galaius_ui_core::api::{Before, Channel, Message, Upload, FILE_BYTES};
+use galaius_ui_core::client::{encode, random, Client, Error, Plain};
 use galaius_ui_core::platform::{Clock, Pending, Platform};
 use galaius_ui_core::stream::{follow, Update};
 use galaius_ui_core::tokens::Theme;
 
-use crate::conversation::{Conversation, Leaving, Older};
+use crate::conversation::{Called, Conversation, Crew, Joined, Leaving, Older, Over, Part, Record};
 use crate::node::{Block, Press};
+
+/// Its record is asked again at most this often (s), as its lines come.
+const RECORD: f64 = 5.0;
+/// A read tried again after this long: he is told the server does not answer.
+const AWAY: u64 = 4;
 
 /// What a painter's place does for a screen.
 pub trait Place: 'static {
@@ -22,8 +27,14 @@ pub trait Place: 'static {
     fn now(&self) -> f64;
     /// Runs `work` beside what is drawn.
     fn runs(&self, work: Pending<()>);
-    /// Shows `rows`, in their order; what he reads and selected stays under his eyes.
-    fn draws(&self, rows: &[Block]);
+    /// Shows `blocks` as `part`, in their order; what he reads and selected stays under his eyes.
+    fn draws(&self, part: Part, blocks: &[Block]);
+    /// What stands over the conversation is `over` now: its address says so, and the way back leaves it.
+    fn stands(&self, over: Over);
+    /// The files he picks, each its name and its bytes.
+    fn picks(&self) -> Pending<Vec<(String, Vec<u8>)>>;
+    /// It is not his to read any more: nothing of it stays, here or kept.
+    fn gone(&self);
     /// Whether the first row is near what he reads.
     fn near_top(&self) -> bool;
     fn to_end(&self);
@@ -31,7 +42,7 @@ pub trait Place: 'static {
     /// The words in the box he writes in.
     fn written(&self) -> String;
     fn writes(&self, words: &str);
-    /// Words kept on this device under `name` (None: forgotten).
+    /// The words he had not sent, kept on this device under `name` (None: none).
     fn kept(&self, name: &str) -> Option<String>;
     fn keeps(&self, name: &str, words: Option<&str>);
 }
@@ -40,6 +51,7 @@ struct Held<P, H> {
     place: H,
     platform: P,
     workspace: String,
+    /// The run it is read and written in.
     run: String,
     shown: RefCell<Conversation>,
     client: RefCell<Option<Client<P>>>,
@@ -47,6 +59,8 @@ struct Held<P, H> {
     channel: RefCell<Option<Channel>>,
     before: Cell<Option<i64>>,
     reading: Cell<bool>,
+    /// When its record was last asked.
+    known: Cell<f64>,
 }
 
 pub struct Talk<P, H>(Rc<Held<P, H>>);
@@ -58,8 +72,12 @@ impl<P, H> Clone for Talk<P, H> {
 }
 
 impl<P: Platform, H: Place> Talk<P, H> {
-    pub fn new(platform: P, place: H, workspace: String, run: String, shown: Conversation) -> Self {
-        Self(Rc::new(Held { place, platform, workspace, run, shown: RefCell::new(shown), client: RefCell::default(), channel: RefCell::default(), before: Cell::default(), reading: Cell::default() }))
+    pub fn new(platform: P, place: H, shown: Conversation) -> Self {
+        let (workspace, run) = (shown.facts.workspace.clone(), shown.facts.run.clone());
+        Self(Rc::new(Held {
+            place, platform, workspace, run,
+            shown: RefCell::new(shown), client: RefCell::default(), channel: RefCell::default(), before: Cell::default(), reading: Cell::default(), known: Cell::default(),
+        }))
     }
 
     /// Reads it and follows it as long as the place lives. The words he had not sent are back in the box.
@@ -75,6 +93,9 @@ impl<P: Platform, H: Place> Talk<P, H> {
             let held = &talk.0;
             let Ok((client, _)) = Client::enter(held.platform.clone(), held.platform.server(), Theme::Light, false, None, |_| {}).await else { return };
             held.client.replace(Some(client.clone()));
+            if held.shown.borrow().over == Over::Agents {
+                talk.reads_crew();
+            }
             let hears = talk.clone();
             follow(client, held.place.clock(), held.workspace.clone(), held.run.clone(), None, None, move |update| {
                 hears.hears(update);
@@ -92,18 +113,119 @@ impl<P: Platform, H: Place> Talk<P, H> {
                 held.before.set(*older);
             }
         }
+        if let Update::Failed { error: Error::SignedOut, .. } = &update {
+            return held.place.gone();
+        }
+        if let Update::Failed { error: Error::Refused(said), .. } = &update {
+            if matches!(said.status, 403 | 404) {
+                return held.place.gone();
+            }
+        }
+        let away = matches!(&update, Update::Failed { retry: Some(retry), .. } if retry.as_secs() >= AWAY);
+        let was = std::mem::replace(&mut held.shown.borrow_mut().away, away);
         // A read that brought nothing changes nothing.
-        let quiet = matches!(&update, Update::More { lines, .. } if lines.is_empty()) || matches!(update, Update::Failed { .. });
+        let quiet = was == away && (matches!(&update, Update::More { lines, .. } if lines.is_empty()) || matches!(update, Update::Failed { .. }));
+        let failed = matches!(update, Update::Failed { .. });
         held.shown.borrow_mut().hears(update);
         if !quiet {
             self.draws();
             self.moved();
         }
+        if !failed {
+            self.knows();
+        }
+    }
+
+    fn path(&self, more: &str) -> String {
+        format!("/workspaces/{}/project-conversations/{}{more}", encode(&self.0.workspace), encode(&self.0.run))
+    }
+
+    /// Its record read again: at work or not, how many of its agents are.
+    fn knows(&self) {
+        let held = &self.0;
+        let now = held.place.now();
+        let Some(client) = held.client.borrow().clone().filter(|_| now - held.known.get() >= RECORD) else { return };
+        held.known.set(now);
+        let answer = client.ask(Plain::<Record>::read(self.path("")));
+        let talk = self.clone();
+        held.place.runs(Box::pin(async move {
+            let Ok(row) = answer.await else { return };
+            let held = &talk.0;
+            let before = held.shown.borrow().facts.clone();
+            held.shown.borrow_mut().facts.knows(row);
+            if held.shown.borrow().facts != before {
+                talk.draws();
+            }
+            if held.shown.borrow().over == Over::Agents {
+                talk.reads_crew();
+            }
+        }));
+    }
+
+    fn reads_crew(&self) {
+        let held = &self.0;
+        let Some(client) = held.client.borrow().clone() else { return };
+        let answer = client.ask(Plain::<Vec<Called>>::read(self.path("/agents")));
+        let talk = self.clone();
+        held.place.runs(Box::pin(async move {
+            let (got, held) = (answer.await, &talk.0);
+            {
+                let crew = &mut held.shown.borrow_mut().crew;
+                match got {
+                    Ok(read) => *crew = Crew::Read(read),
+                    // What was read before stays.
+                    Err(_) if matches!(crew, Crew::Read(_)) => {}
+                    Err(_) => *crew = Crew::Failed,
+                }
+            }
+            talk.draws();
+        }));
     }
 
     fn draws(&self) {
-        let rows = self.0.shown.borrow().rows();
-        self.0.place.draws(&rows);
+        let shown = self.0.shown.borrow();
+        for part in [Part::Head, Part::Rows, Part::Over, Part::Joined, Part::Bar] {
+            self.0.place.draws(part, &shown.part(part));
+        }
+    }
+
+    /// `over` stands over the conversation: his press, or the address he came to (`said`: it says so already).
+    pub fn stands(&self, over: Over, said: bool) {
+        let held = &self.0;
+        if std::mem::replace(&mut held.shown.borrow_mut().over, over) == over {
+            return;
+        }
+        if !said {
+            held.place.stands(over);
+        }
+        self.draws();
+        if over == Over::Agents {
+            self.reads_crew();
+        }
+    }
+
+    /// `files` join what he writes: each goes to the server at once, a message then names it.
+    fn joins(&self, files: Vec<(String, Vec<u8>)>) {
+        let held = &self.0;
+        for (name, bytes) in files {
+            let key = random(8);
+            let fits = bytes.len() as u64 <= FILE_BYTES;
+            held.shown.borrow_mut().joined.push(Joined { key: key.clone(), name: name.clone(), held: None, failed: !fits });
+            let answer = held.client.borrow().clone().filter(|_| fits).map(|client| client.ask(Upload { workspace: held.workspace.clone(), name, bytes }));
+            let talk = self.clone();
+            held.place.runs(Box::pin(async move {
+                let got = match answer {
+                    Some(answer) => answer.await.ok(),
+                    None => None,
+                };
+                if let Some(one) = talk.0.shown.borrow_mut().joined.iter_mut().find(|one| one.key == key) {
+                    one.failed = got.is_none();
+                    one.held = got;
+                }
+                talk.draws();
+            }));
+        }
+        self.draws();
     }
 
     /// He moved, or rows came: the older page is asked when the first row is near.
@@ -171,11 +293,26 @@ impl<P: Platform, H: Place> Talk<P, H> {
                 let Some(mine) = mine else { return };
                 held.place.writes("");
                 held.place.keeps(&self.draft(), None);
+                self.stands(Over::Nothing, false);
                 held.place.to_end();
                 self.leaves(mine);
             }
-            // Its page is not described yet.
-            Press::Work(_) => {}
+            Press::Work(key) => {
+                let asked = held.shown.borrow().asked(key);
+                self.stands(asked.map_or(Over::Nothing, Over::Work), false);
+            }
+            Press::Agents => self.stands(Over::Agents, false),
+            Press::More => self.stands(Over::More, false),
+            Press::Shut => self.stands(Over::Nothing, false),
+            Press::Reread => self.reads_crew(),
+            Press::Attach => {
+                let (picked, talk) = (held.place.picks(), self.clone());
+                held.place.runs(Box::pin(async move { talk.joins(picked.await) }));
+            }
+            Press::Detach(key) => {
+                held.shown.borrow_mut().joined.retain(|one| one.key != *key);
+                self.draws();
+            }
         }
     }
 
@@ -184,15 +321,19 @@ impl<P: Platform, H: Place> Talk<P, H> {
         let held = &self.0;
         self.draws();
         let answer = held.client.borrow().clone().zip(held.channel.borrow().clone()).map(|(client, channel)| {
-            client.ask(Message { workspace: held.workspace.clone(), channel, run: held.run.clone(), text: mine.text.clone(), files: Vec::new(), key: mine.key.clone() })
+            client.ask(Message { workspace: held.workspace.clone(), channel, run: held.run.clone(), text: mine.text.clone(), files: mine.files.clone(), key: mine.key.clone() })
         });
         let talk = self.clone();
         held.place.runs(Box::pin(async move {
             let left = match answer {
-                Some(answer) => answer.await.is_ok(),
-                None => false,
+                Some(answer) => answer.await.ok(),
+                None => None,
             };
-            if left {
+            if let Some(kept) = left {
+                if kept.waits == "offline" {
+                    talk.0.shown.borrow_mut().leaving.iter_mut().filter(|one| one.key == mine.key).for_each(|one| one.waits = true);
+                    talk.draws();
+                }
                 return;
             }
             talk.0.shown.borrow_mut().leaves(&mine.key, true);

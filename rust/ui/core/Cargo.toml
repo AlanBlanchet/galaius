@@ -10,6 +10,12 @@ publish.workspace = true
 name = "galaius-tokens"
 path = "src/bin/tokens.rs"
 
+[features]
+default = ["calls"]
+# This program reaches its server itself (HTTP, a sign-in through the system's browser). Without it, on a computer, there are only the types
+# and the rules: what a server needs to write a screen out.
+calls = ["dep:reqwest", "dep:tokio"]
+
 [dependencies]
 futures-channel = "0.3"
 serde = { version = "1", features = ["derive"] }
@@ -28,8 +34,8 @@ regex = { version = "1", default-features = false, features = ["std", "unicode-c
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # One connection for every read (HTTP/2), its answers compressed; the certificates and the cipher library `ureq` has in the desktop crate.
-reqwest = { version = "0.12", default-features = false, features = ["gzip", "http2", "rustls-tls-webpki-roots", "system-proxy"] }
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["gzip", "http2", "rustls-tls-webpki-roots", "system-proxy"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"], optional = true }
 
 # Windows: a file opened by its very path (`src/saved.rs`).
 [target.'cfg(windows)'.dependencies]

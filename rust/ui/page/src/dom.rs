@@ -4,13 +4,13 @@
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
-use galaius_screen::conversation::Conversation;
+use galaius_screen::conversation::{Conversation, Facts, Over, Part};
 use galaius_screen::node::{Block, Press};
 use galaius_screen::talk::{Place, Talk};
 use galaius_ui_core::platform::{Clock, Here, Pending};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{Document, Element, Event, HtmlTextAreaElement, KeyboardEvent, Storage};
+use web_sys::{Document, Element, Event, HtmlInputElement, HtmlTextAreaElement, KeyboardEvent, Storage};
 
 /// This near its first row (px), it is near its top.
 const AHEAD: i32 = 2400;
@@ -79,7 +79,34 @@ fn settle(held: &Element, rows: &[Block]) {
     }
 }
 
-struct Tab;
+/// The page as it stands: whose sign-in it is of, and its conversation on the page before this one.
+struct Tab {
+    keep: String,
+    today: String,
+}
+
+impl Tab {
+    /// Older rows above move nothing; above the end of the conversation, what is under his eyes is held against what comes below.
+    fn settles_rows(held: &Element, blocks: &[Block]) {
+        let Some(scroll) = by_id("scroll") else { return };
+        let top = scroll.get_bounding_client_rect().top();
+        let read = (scroll.scroll_top() < -END).then(|| (0..held.children().length()).filter_map(|at| held.children().item(at)).find(|row| row.get_bounding_client_rect().bottom() > top)).flatten();
+        let (key, stood) = read.map(|row| (row.id(), row.get_bounding_client_rect().top())).unwrap_or_default();
+        settle(held, blocks);
+        if let Some(row) = by_id(&key) {
+            let moved = row.get_bounding_client_rect().top() - stood;
+            if moved.abs() >= 1.0 {
+                scroll.set_scroll_top(scroll.scroll_top() + moved.round() as i32);
+            }
+        }
+    }
+
+    /// `name` as this sign-in keeps it here; None: it keeps nothing.
+    fn name(&self, name: &str) -> Option<String> {
+        let (what, whose) = name.split_once(' ')?;
+        (!self.keep.is_empty()).then(|| format!("{what} {} {whose}", self.keep))
+    }
+}
 
 impl Place for Tab {
     type Clock = Timer;
@@ -96,20 +123,62 @@ impl Place for Tab {
         spawn_local(work);
     }
 
-    /// The scroll is counted from its end, so it stays at its end, and older rows above move nothing; above its end, what is
-    /// under his eyes is held against what comes below.
-    fn draws(&self, rows: &[Block]) {
-        let Some((held, scroll)) = by_id("rows").zip(by_id("scroll")) else { return };
-        let top = scroll.get_bounding_client_rect().top();
-        let read = (scroll.scroll_top() < -END).then(|| (0..held.children().length()).filter_map(|at| held.children().item(at)).find(|row| row.get_bounding_client_rect().bottom() > top)).flatten();
-        let (key, stood) = read.map(|row| (row.id(), row.get_bounding_client_rect().top())).unwrap_or_default();
-        settle(&held, rows);
-        if let Some(row) = by_id(&key) {
-            let moved = row.get_bounding_client_rect().top() - stood;
-            if moved.abs() >= 1.0 {
-                scroll.set_scroll_top(scroll.scroll_top() + moved.round() as i32);
-            }
+    fn draws(&self, part: Part, blocks: &[Block]) {
+        let Some(held) = by_id(part.name()) else { return };
+        match part {
+            Part::Rows => Self::settles_rows(&held, blocks),
+            _ => settle(&held, blocks),
         }
+    }
+
+    /// Another entry of the way back; the page itself stays.
+    fn stands(&self, over: Over) {
+        let Some(window) = web_sys::window() else { return };
+        let (location, history) = (window.location(), window.history());
+        let kept: Vec<String> = location.search().unwrap_or_default().trim_start_matches('?').split('&').filter(|pair| !pair.is_empty() && Over::of(pair) == Over::Nothing).map(str::to_owned).collect();
+        let query = kept.into_iter().chain(Some(over.word()).filter(|word| !word.is_empty())).collect::<Vec<_>>().join("&");
+        let address = format!("{}{}{query}", location.pathname().unwrap_or_default(), if query.is_empty() { "" } else { "?" });
+        let _ = history.map(|history| history.push_state_with_url(&JsValue::NULL, "", Some(&address)));
+        // What stands over the conversation is read from its top.
+        let _ = by_id("over").map(|over| over.set_scroll_top(0));
+    }
+
+    fn picks(&self) -> Pending<Vec<(String, Vec<u8>)>> {
+        let input = document().and_then(|page| page.create_element("input").ok()).and_then(|input| input.dyn_into::<HtmlInputElement>().ok());
+        let picked = js_sys::Promise::new(&mut |done, _| {
+            let Some(input) = &input else { return };
+            input.set_type("file");
+            input.set_multiple(true);
+            listen(input, "change", move |_| drop(done.call0(&JsValue::NULL)));
+            input.click();
+        });
+        async move {
+            let _ = JsFuture::from(picked).await;
+            let Some(files) = input.and_then(|input| input.files()) else { return Vec::new() };
+            let mut read = Vec::new();
+            for file in (0..files.length()).filter_map(|at| files.get(at)) {
+                if let Ok(bytes) = JsFuture::from(file.array_buffer()).await {
+                    read.push((file.name(), js_sys::Uint8Array::new(&bytes).to_vec()));
+                }
+            }
+            read
+        }
+        .boxed_local()
+    }
+
+    /// The words leave the screen; the page before this one says why.
+    fn gone(&self) {
+        let _ = by_id("rows").map(|rows| rows.set_inner_html(""));
+        let _ = web_sys::window().map(|window| {
+            let kept = window.caches().map(|kept| kept.delete("galaius-pages"));
+            let today = self.today.clone();
+            spawn_local(async move {
+                if let Ok(kept) = kept {
+                    let _ = JsFuture::from(kept).await;
+                }
+                let _ = window.location().replace(&today);
+            });
+        });
     }
 
     /// It opens at its end: what is above has a negative place.
@@ -130,22 +199,24 @@ impl Place for Tab {
     }
 
     fn writes(&self, words: &str) {
-        let _ = field().map(|field| field.set_value(words));
+        let Some(field) = field() else { return };
+        field.set_value(words);
+        let _ = Event::new("written").map(|said| field.dispatch_event(&said));
     }
 
     fn kept(&self, name: &str) -> Option<String> {
-        storage()?.get_item(name).ok().flatten()
+        storage()?.get_item(&self.name(name)?).ok().flatten()
     }
 
     fn keeps(&self, name: &str, words: Option<&str>) {
-        let _ = storage().map(|kept| match words {
-            Some(words) => kept.set_item(name, words),
-            None => kept.remove_item(name),
+        let _ = storage().zip(self.name(name)).map(|(kept, name)| match words {
+            Some(words) => kept.set_item(&name, words),
+            None => kept.remove_item(&name),
         });
     }
 }
 
-fn listen(on: &Element, what: &str, heard: impl Fn(Event) + 'static) {
+fn listen(on: &web_sys::EventTarget, what: &str, heard: impl Fn(Event) + 'static) {
     let heard = Closure::<dyn Fn(Event)>::new(heard);
     let _ = on.add_event_listener_with_callback(what, heard.as_ref().unchecked_ref());
     // It listens as long as the page lives.
@@ -155,9 +226,13 @@ fn listen(on: &Element, what: &str, heard: impl Fn(Event) + 'static) {
 #[wasm_bindgen(start)]
 pub fn start() {
     let Some((screen, scroll)) = by_id("screen").zip(by_id("scroll")) else { return };
-    let fact = |name: &str| screen.get_attribute(name).unwrap_or_default();
-    let shown = Conversation { title: fact("data-title"), agent: fact("data-agent"), clock: fact("data-clock").parse().unwrap_or_default(), works: fact("data-works") == "true", ..Conversation::default() };
-    let talk = Talk::new(Here, Tab, fact("data-workspace"), fact("data-run"), shown);
+    let said = |name: &str| screen.get_attribute(name).unwrap_or_default();
+    let mut facts: Facts = serde_json::from_slice(said("data-facts").as_bytes()).unwrap_or_default();
+    // The clock of the place he is in.
+    facts.clock = -(js_sys::Date::new_0().get_timezone_offset() as i32);
+    let tab = Tab { keep: said("data-keep"), today: facts.today.clone() };
+    let shown = Conversation { facts, over: named(), ..Conversation::default() };
+    let talk = Talk::new(Here, tab, shown);
     let pressed = talk.clone();
     listen(&screen, "click", move |event| {
         let word = event.target().and_then(|on| on.dyn_into::<Element>().ok()).and_then(|on| on.closest("[data-p]").ok().flatten()).and_then(|on| on.get_attribute("data-p"));
@@ -167,6 +242,10 @@ pub fn start() {
     });
     let moved = talk.clone();
     listen(&scroll, "scroll", move |_| moved.moved());
+    if let Some(window) = web_sys::window() {
+        let back = talk.clone();
+        listen(&window, "popstate", move |_| back.stands(named(), true));
+    }
     if let Some(field) = field() {
         let (typed, sent) = (talk.clone(), talk.clone());
         listen(&field, "input", move |_| typed.typed());
@@ -178,4 +257,9 @@ pub fn start() {
         });
     }
     talk.begins();
+}
+
+/// What the address says stands over the conversation.
+fn named() -> Over {
+    web_sys::window().and_then(|window| window.location().search().ok()).map_or(Over::Nothing, |query| Over::of(&query))
 }

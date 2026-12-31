@@ -1,10 +1,10 @@
-use galaius_screen::conversation::Conversation;
+use galaius_screen::conversation::{Conversation, Facts, Project};
 use galaius_screen::look::Look;
 use galaius_screen::node::{block, words, Press};
 use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
 use super::{rows, shown, write_block};
-use crate::sheet::{css, page, Facts, Files};
+use crate::sheet::{css, page, Answer, Files};
 
 fn said(kind: ItemKind, id: &str, text: &str) -> TranscriptItem {
     TranscriptItem { id: id.into(), kind, text: text.into(), ..TranscriptItem::default() }
@@ -13,9 +13,12 @@ fn said(kind: ItemKind, id: &str, text: &str) -> TranscriptItem {
 #[test]
 fn nothing_written_by_a_person_or_an_agent_becomes_an_element() {
     let bad = "<img src=x onerror=alert(1)> [a](https://x.y/\"onclick=\"z) `</span><script>`";
-    let shown = Conversation { title: bad.into(), agent: bad.into(), items: vec![said(ItemKind::Sent, "\"><script>", bad), said(ItemKind::Final, "f", bad)], ..Conversation::default() };
-    let whole = page(&shown, &Facts { run: "\"><script>".into(), ..Facts::default() }, &Files::default());
-    assert!(!whole.contains("<img") && !whole.contains("<script") && !whole.contains("\"onclick=\""), "{whole}");
+    let facts = Facts { title: bad.into(), run: "\"><script>".into(), today: bad.into(), root: bad.into(), project: Some(Project { id: bad.into(), name: bad.into() }), ..Facts::default() };
+    let shown = Conversation { facts, items: vec![said(ItemKind::Sent, "\"><script>", bad), said(ItemKind::Final, "f", bad)], ..Conversation::default() };
+    let whole = page(&shown, &Files { script: bad.into(), letters: bad.into(), ..Files::default() }, &Answer { nonce: "n\"".into(), keep: bad.into() });
+    // The page's own two scripts, each with its proof, and nothing else that runs.
+    assert_eq!((whole.matches("<script").count(), whole.matches("<script nonce=\"n&quot;\"").count()), (2, 2), "{whole}");
+    assert!(!whole.contains("<img") && !whole.contains("\"onclick=\"") && !whole.contains(" style=") && !whole.contains(" onerror=a\""), "{whole}");
 }
 
 #[test]
@@ -31,6 +34,7 @@ fn a_press_is_a_key_and_a_row_carries_its_mark() {
 #[test]
 fn every_look_is_in_the_style_sheet_once_per_width() {
     let sheet = css();
+    assert!(sheet.contains(":root[data-theme=dark]{color-scheme:dark;--c0:#171024;"));
     for look in Look::ALL.iter().filter(|look| **look != Look::Plain) {
         assert!(sheet.contains(&format!(".l{}{{", *look as usize)), "{look:?}");
     }

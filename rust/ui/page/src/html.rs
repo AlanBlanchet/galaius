@@ -17,7 +17,7 @@ pub(crate) fn escape(out: &mut String, text: &str) {
     }
 }
 
-fn attribute(out: &mut String, name: &str, value: &str) {
+pub(crate) fn attribute(out: &mut String, name: &str, value: &str) {
     out.push(' ');
     out.push_str(name);
     out.push_str("=\"");
@@ -33,7 +33,7 @@ fn class(out: &mut String, look: Look) {
     }
 }
 
-fn number(out: &mut String, number: usize) {
+pub(crate) fn number(out: &mut String, number: usize) {
     if number > 9 {
         self::number(out, number / 10);
     }
@@ -43,6 +43,7 @@ fn number(out: &mut String, number: usize) {
 fn element(block: &Block) -> &'static str {
     match block.role {
         _ if block.press.is_some() => "button",
+        _ if block.goes.is_some() => "a",
         Role::Plain => "div",
         Role::Paragraph => "p",
         Role::Heading(0..=2) => "h2",
@@ -79,20 +80,13 @@ fn run(out: &mut String, run: &Run) {
     }
 }
 
+/// The drawing itself stands once in the page (`sheet`).
 fn sign(out: &mut String, sign: Sign, look: Look) {
-    out.push_str("<svg viewBox=\"0 0 24 24\" aria-hidden=true");
+    out.push_str("<svg aria-hidden=true");
     class(out, look);
-    out.push('>');
-    for (path, opaque) in sign.paths() {
-        out.push_str("<path");
-        if *opaque < 100 {
-            out.push_str(" opacity=.");
-            number(out, usize::from(*opaque));
-        }
-        attribute(out, "d", path);
-        out.push_str("/>");
-    }
-    out.push_str("</svg>");
+    out.push_str("><use href=\"#s");
+    number(out, sign as usize);
+    out.push_str("\"/></svg>");
 }
 
 pub fn write(out: &mut String, node: &Node) {
@@ -111,6 +105,14 @@ pub fn write(out: &mut String, node: &Node) {
             attribute(out, "aria-label", &field.hint);
             out.push_str("></textarea>");
         }
+        // Its room is its look's: it moves nothing when it comes.
+        Node::Picture(picture) => {
+            out.push_str("<img loading=lazy decoding=async");
+            class(out, picture.look);
+            attribute(out, "alt", &picture.name);
+            attribute(out, "src", &picture.address);
+            out.push('>');
+        }
     }
 }
 
@@ -127,6 +129,13 @@ pub fn write_block(out: &mut String, block: &Block, marked: bool) {
     }
     if let Some(press) = &block.press {
         attribute(out, "data-p", &press.word());
+    }
+    if let Some(address) = block.goes.as_ref().filter(|_| name == "a") {
+        attribute(out, "href", address);
+        // A file opens beside the page, another screen in its place.
+        if address.contains("/v1/") {
+            out.push_str(" target=_blank rel=noopener");
+        }
     }
     if let Some(called) = block.name {
         attribute(out, "aria-label", called);
@@ -146,7 +155,7 @@ pub fn shown(block: &Block) -> String {
     word
 }
 
-/// Rows, each marked.
+/// Blocks, each marked.
 pub fn rows(rows: &[Block]) -> String {
     let mut out = String::new();
     rows.iter().for_each(|row| write_block(&mut out, row, true));
