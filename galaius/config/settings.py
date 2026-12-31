@@ -494,6 +494,9 @@ class Config(BaseSettings):
     # How old a message may be for the sweep that hands a message pending behind a dispatcher a power-off took to a dispatcher again
     # (`galaius.agents.agent_queue.revive_orphans`): an older one is told expired and wakes nothing, since an ended run never starts by itself.
     agent_message_expiry_hours: Annotated[float, Field(gt=0)] = 2.0
+    # How long what a run concluded from its agents' reports waits for its other agents still at work, before its report goes to the run
+    # that asked it without them (`galaius.agents.turns.handback.Asked.goes_at`). Shorter: sooner told, and more turns of that run.
+    agent_report_hold_minutes: Annotated[float, Field(ge=0)] = 30.0
     # Tool calls that are process bookkeeping rather than the task, beyond the built-in ones (`galaius.agents.run_slowness.BOOKKEEPING`):
     # label to a regular expression matched against the call's input. `galaius conversation slow` and `doctor` count them per run.
     bookkeeping_calls: dict[str, str] = Field(default_factory=dict)
