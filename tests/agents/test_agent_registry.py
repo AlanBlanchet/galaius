@@ -177,6 +177,29 @@ def test_a_listed_run_answers_every_field_as_its_record(monkeypatch, from_file):
         listed["long"].name = "changed"
 
 
+def test_two_listed_copies_of_a_run_are_compared_without_reading_its_record(monkeypatch):
+    """The list the web asks for every few seconds compares each ended run it shows to the one it showed: each side was built whole
+    again, 3 ms a run (2026-12-31). They compare as the whole runs do."""
+    _ended_run("r1", task="a long task", last="done")
+    kept = reg.KeptRun.of(reg.get_run("r1"))
+    alike, other = kept.model_copy(update={"status": "done"}), kept.model_copy(update={"last": "else"})
+    assert isinstance(kept, reg.KeptRun) and kept.whole() == alike.whole() and kept.whole() != other.whole()
+    monkeypatch.setattr(reg.KeptRun, "whole", lambda self: pytest.fail("read whole"))
+    assert kept == alike and kept != other
+
+
+def test_a_run_read_again_is_its_reader_s_own_copy_and_its_record_s_every_change(monkeypatch):
+    _ended_run("r1", last="one")
+    first, reads, read = reg.get_run("r1"), [], reg._read_record
+    monkeypatch.setattr(reg, "_read_record", lambda run_id: reads.append(run_id) or read(run_id))
+    first.last = "changed by its reader"
+    assert reg.get_run("r1").last == "one" and reads == []
+    _ended_run("r1", last="two")
+    reads.clear()
+    assert reg.get_run("r1").last == "two" and reads == ["r1"]
+    assert reg.get_run("") is None and reg.get_run("gone") is None
+
+
 def test_a_kept_run_is_taken_only_for_the_record_it_was_read_from(monkeypatch):
     monkeypatch.setattr(reg.KeptRuns, "WORTH", 1)
     _ended_run("a")

@@ -50,7 +50,7 @@ from galaius.agents.catalog.relations import card, heading
 from galaius.agents.gateway.directors_thread import DirectorsThread
 from galaius import editor_hook
 from galaius.inbox_hook import HEADING, OPERATOR
-from galaius.host.file_stamp import FileStamp
+from galaius.host.file_stamp import FileStamp, StampedReads
 from galaius.host.front import answers
 from galaius.host.processes import SparedMemory, process_started, share_malloc_arenas
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
@@ -820,12 +820,18 @@ def items(run_id: str) -> list[QueueItem]:
         return items_locked(run_id)
 
 
+#: The queues last watched (`items_seen`), each while its file stands.
+_SEEN: StampedReads[tuple[QueueItem, ...]] = StampedReads(most=256)
+
+
 def items_seen(run_id: str) -> list[QueueItem]:
     """The run's queue as last written, read WITHOUT its lock: for a caller that only watches it (`messaging.wait_for_start`).
     Safe because the file is only ever replaced whole (`_write_state`): a reader sees the queue before a write or after it,
     never half of one — and a watcher must never wait on a holder that may never let go (2026-10-26: a send queued, then
-    waited on its run's wedged lock until its caller cut it off)."""
-    return _items(_state(run_id))
+    waited on its run's wedged lock until its caller cut it off). Read again only once that file moved: a long conversation keeps
+    a hundred items, each checked again every second by its dispatcher and by the page showing it."""
+    file = path(run_id)
+    return list(_SEEN.get(file, (file,), lambda: tuple(_items(_state(run_id)))))
 
 
 def item(run_id: str, item_id: str | None) -> QueueItem | None:
@@ -1480,7 +1486,7 @@ READ: frozenset[QueueState] = frozenset({"running", "replied", "uncertain"})
 def read_ids(run_id: str) -> list[str]:
     """The message ids (`QueueItem.message_id`) its agent has read (`READ`, or handed to a turn its provider never responded
     to), the latest read first."""
-    read = [item for item in items(run_id) if item.state in READ or item.error == NO_RESPONSE]
+    read = [item for item in items_seen(run_id) if item.state in READ or item.error == NO_RESPONSE]
     return [item.message_id for item in sorted(read, key=lambda item: item.started_at or item.enqueued_at, reverse=True)]
 
 
@@ -1545,7 +1551,7 @@ def failed_items(run_id: str) -> list[QueueItem]:
     """The person's messages its run could not open a turn for, or whose turn ended before it replied (`failed`), the
     latest first: what the web says was not delivered, and sends again ahead of his next message (`rearm_locked`). Never one its
     agent was handed and the model did not respond to (`NO_RESPONSE`)."""
-    failed = [item for item in items(run_id) if item.state == "failed" and item.sender == reg.PERSON_SENDER and item.error != NO_RESPONSE]
+    failed = [item for item in items_seen(run_id) if item.state == "failed" and item.sender == reg.PERSON_SENDER and item.error != NO_RESPONSE]
     return sorted(failed, key=lambda item: item.finished_at or item.enqueued_at, reverse=True)
 
 

@@ -1070,6 +1070,30 @@ def test_a_message_to_a_continued_editor_conversation_in_a_long_turn_is_read_aft
     assert argv[argv.index("--append-system-prompt") + 1] == inbox_hook.NOTE
 
 
+@pytest.mark.parametrize(("ends", "answered", "read_whole"), [
+    ([{"type": "assistant", "session_id": "v", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "sleep 90"}}]}}], False, False),
+    ([{"type": "result", "is_error": False, "session_id": "v"}], True, True),
+    ([{"type": "result", "is_error": False, "session_id": "v"}, {"type": "system", "subtype": "task_notification", "session_id": "v"}], True, True),
+    ([{"type": "result", "is_error": False, "session_id": "v"}, {"type": "assistant", "session_id": "v", "message": {"content": [{"type": "text", "text": "x" * (2 << 20)}]}}], False, True),   # its last line is longer than the end read
+    ([{"type": "system", "subtype": "task_notification", "session_id": "v", "summary": "x" * 1000}] * 1200, True, True),
+])
+def test_a_run_mid_step_is_told_from_one_that_answered_by_the_end_of_its_stream(monkeypatch, ends, answered, read_whole):
+    """2026-12-31: with a message waiting, each step past `REST_SECONDS` had the whole transcript parsed to learn it was no answer
+    (414,000 lines, 15 s of CPU). The end of the stream says it; where it does not, the whole stream still does."""
+    setup_queue(monkeypatch)
+    monkeypatch.setattr(reg, "REST_SECONDS", 0.0)
+    run = reg.begin_turn("r1", pid=os.getpid())
+    with reg.open_raw_events("r1", append=True) as stream:
+        for line in ({"type": "assistant", "session_id": "v", "message": {"content": [{"type": "text", "text": "words"}]}},
+                     {"type": "result", "is_error": False, "session_id": "v"}, *ends):
+            stream.write(json.dumps(line).encode() + b"\n")
+    whole = []
+    digest = reg._digest
+    monkeypatch.setattr(reg, "_digest", lambda run: whole.append(run.run_id) or digest(run))
+    assert (digest(run).answered is not None) is answered, "the whole stream's own word"
+    assert reg.resting(run) is answered and bool(whole) is read_whole
+
+
 def test_a_message_to_a_run_that_answered_and_only_waits_on_a_background_command_opens_its_turn_now(monkeypatch):
     """2026-12-20: a coordinator had answered and kept its process up for a background wait on its agents; two messages he
     then sent stayed unread for a quarter of an hour (the dispatcher waited for that process to end). Such a process is
