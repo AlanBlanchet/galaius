@@ -59,6 +59,10 @@ fn send(call: Call) -> Result<js_sys::Promise, Error> {
     request.set_credentials(RequestCredentials::SameOrigin);
     request.set_signal(Some(&AbortSignal::timeout_with_f64(CALL_LIMIT.as_millis() as f64)));
     if let Some((_, bytes)) = call.write {
+        // A small write leaves whole even when its page closes; a browser holds 64 kB of them at once.
+        if bytes.len() < 32_768 {
+            let _ = js_sys::Reflect::set(&request, &"keepalive".into(), &JsValue::TRUE);
+        }
         request.set_body(&js_sys::Uint8Array::from(bytes.as_slice()));
     }
     Ok(window().fetch_with_str_and_init(&call.url, &request))

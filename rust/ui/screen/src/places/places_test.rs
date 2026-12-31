@@ -1,0 +1,146 @@
+use serde_json::{from_value, json};
+
+use super::told::{Cards, Replies, Requests};
+use super::*;
+
+/// 31 December 2026, 12:28 in Paris.
+const NOW: f64 = 1_798_716_480.0;
+
+fn ask(id: &str, state: &str, times: usize, day: u32) -> serde_json::Value {
+    json!({"id": id, "title": format!("Request {id}"), "state": state, "last_asked": format!("2026-12-{day:02}T09:00:00Z"), "times": times})
+}
+
+fn wait(id: &str, what: &str, day: u32) -> serde_json::Value {
+    json!({"id": id, "text": format!("Thing {id}"), "created_at": format!("2026-12-{day:02}T09:00:00Z"), "what": what, "project": {"id": "p", "name": "Garden"}, "press": "here"})
+}
+
+fn board(asks: &[serde_json::Value], waits: &[serde_json::Value]) -> Places {
+    let mut places = Places { spot: Spot { project: Some(Project { id: "p".into(), name: "Garden".into() }), workspace: "w".into(), from: "run".into(), clock: 60, ..Spot::default() }, now: NOW, ..Places::default() };
+    places.cards = Some(from_value::<Cards>(json!({ "asks": asks })).unwrap().asks);
+    places.waits(from_value(json!(waits)).unwrap());
+    places
+}
+
+fn stand(places: &Places) -> [Vec<&str>; 4] {
+    places.lanes().map(|lane| lane.iter().map(Slot::id).collect())
+}
+
+fn text(node: &Node) -> String {
+    match node {
+        Node::Block(block) => said(block),
+        Node::Words(runs) => runs.iter().map(|run| run.text.as_str()).collect(),
+        _ => String::new(),
+    }
+}
+
+fn said(block: &Block) -> String {
+    block.kids.iter().map(text).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" | ")
+}
+
+fn part(places: &Places, part: Part) -> String {
+    places.part(part).iter().map(said).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn each_request_stands_in_its_column_the_most_asked_first_and_the_last_done_first() {
+    let all = [ask("a", "not_started", 2, 20), ask("b", "not_shipped", 9, 3), ask("c", "building", 1, 4), ask("d", "live", 1, 5), ask("e", "closed", 7, 6), ask("f", "blocked", 1, 7), ask("g", "not_started", 2, 21), ask("h", "a_new_one", 1, 1)];
+    let mut places = board(&all, &[wait("n", "news", 30), json!({"id": "q", "text": "Sign it", "ask": "a", "what": "question", "created_at": "2026-12-31T09:00:00Z", "project": {"id": "p", "name": "Garden"}}), json!({"id": "other", "text": "x", "created_at": "2026-12-31T09:00:00Z", "project": {"id": "o", "name": "Other"}})]);
+    // A thing that serves a request stands as that request's card; another project's stands nowhere here.
+    assert_eq!(stand(&places), [vec!["n", "a", "f"], vec!["b", "g", "h"], vec!["c"], vec!["e", "d"]]);
+    // Dealt with, it is his agents' again; from here, it stays where he dealt with it.
+    let dealt: Replies = from_value(json!({"replies": [], "dealt": {"f": "2026-12-30T10:00:00Z"}})).unwrap();
+    places.dealt = dealt.dealt.clone();
+    assert_eq!(stand(&places)[1], ["b", "g", "f", "h"]);
+    places.dealt.clear();
+    places.settles();
+    places.dealt = dealt.dealt;
+    assert_eq!(stand(&places)[0], ["n", "a", "f"]);
+}
+
+#[test]
+fn no_card_moves_while_the_board_is_open_and_one_that_comes_stands_last() {
+    let mut places = board(&[ask("a", "not_started", 1, 1), ask("b", "not_started", 2, 2)], &[]);
+    assert_eq!(stand(&places)[1], ["b", "a"]);
+    places.settles();
+    places.cards = Some(from_value::<Cards>(json!({"asks": [ask("a", "not_started", 5, 9), ask("b", "building", 2, 2), ask("c", "not_started", 9, 9), ask("d", "not_started", 1, 1)]})).unwrap().asks);
+    assert_eq!(stand(&places), [vec![], vec!["a", "c", "d"], vec!["b"], vec![]]);
+}
+
+#[test]
+fn a_card_says_where_it_stands_who_works_what_stops_them_and_how_often_he_asked() {
+    let mut works = ask("c", "building", 18, 30);
+    works["by"] = json!([{"label": "App engineer", "label_fr": "Ingénieur appli"}, {"label": "Backend engineer", "label_fr": "Ingénieur backend"}, {"label": "App engineer", "label_fr": "Ingénieur appli"}]);
+    let mut ended = ask("d", "live", 1, 5);
+    ended["since"] = json!("2026-12-31T10:20:00Z");
+    ended["done"] = json!("It is there.");
+    let mut places = board(&[works.clone(), ended], &[]);
+    let read = part(&places, Part::Rows);
+    for held in ["Tableau", "Pour vous | 0", "Pas commencé | 0", "En cours | 1", "Fait | 1", "Rien", "Request c | Ingénieur appli, Ingénieur backend | 30 déc. | ×18", "Request d | It is there. | Livré · 11:20"] {
+        assert!(read.contains(held), "{held}\n{read}");
+    }
+    works["by"][1]["paused"] = json!({"what": "place", "cause": "place", "asked_at": "2026-12-31T10:00:00Z"});
+    places.cards = Some(from_value::<Cards>(json!({ "asks": [works] })).unwrap().asks);
+    assert!(part(&places, Part::Rows).contains("Ingénieur backend · Attend une place sur le PC depuis 11:00. Reprend seul. Rien à faire."));
+    let bare = part(&board(&[], &[]), Part::Rows);
+    assert!(bare.contains("Chaque demande devient une carte ici.") && !bare.contains("Rien"), "{bare}");
+}
+
+#[test]
+fn a_column_shows_its_first_cards_then_all_of_them_when_he_asks() {
+    let many: Vec<_> = (0..25).map(|at| ask(&format!("a{at}"), "closed", 1, 1 + at % 28)).collect();
+    let mut places = board(&many, &[]);
+    let cards = |places: &Places| part(places, Part::Rows).matches("Request").count();
+    assert!(cards(&places) == 20 && part(&places, Part::Rows).contains("5 autres"));
+    places.whole.push(3);
+    assert!(cards(&places) == 25 && !part(&places, Part::Rows).contains("autres"));
+}
+
+#[test]
+fn an_opened_request_says_his_words_where_it_stands_and_his_reply_that_waits() {
+    let mut places = board(&[ask("a", "blocked", 2, 7)], &[]);
+    places.open = Some("a".into());
+    assert!(part(&places, Part::Over).contains("Vos mots arrivent"));
+    assert_eq!((places.answers(), places.part(Part::Dock).len()), (Some("a"), 2));
+    places.request = from_value::<Requests>(json!({"asks": [{"id": "a", "title": "Request a", "raised": [{"at": "2026-12-01T09:00:00Z", "words": "First words"}, {"at": "2026-12-31T09:00:00Z", "words": "Last **words**", "conversation": "session:x"}]}]})).unwrap().asks.pop();
+    let read = part(&places, Part::Over);
+    assert!(read.contains("Last words") && read.contains("10:00") && read.contains("déjà demandé une fois") && !read.contains("First"), "{read}");
+    assert!(places.part(Part::Over).iter().flat_map(|row| &row.kids).any(|kid| matches!(kid, Node::Block(key) if key.goes.as_deref() == Some("/c/session%3Ax"))));
+    places.past = true;
+    assert!(part(&places, Part::Over).contains("First words"));
+    // His reply waits: no box until he changes it.
+    places.replies = from_value::<Replies>(json!({"replies": [{"ask": "a", "answer": "Do it", "left_at": null}]})).unwrap().replies;
+    assert!(part(&places, Part::Over).contains("Do it") && places.answers().is_none() && part(&places, Part::Rows).contains("attend votre prochain message : Do it"));
+    places.changes = true;
+    assert_eq!(places.answers(), Some("a"));
+}
+
+#[test]
+fn a_thing_that_waits_is_answered_once_and_says_so_where_it_stood() {
+    let mut first = wait("q", "question", 30);
+    first["answers"] = json!([{"key": "yes", "label": "Yes"}, {"key": "no", "label": "No"}]);
+    first["own_words"] = json!(true);
+    let mut places = board(&[], &[first, wait("n", "news", 29)]);
+    places.spot.list = List::Waits;
+    let list = part(&places, Part::Rows);
+    assert!(list.contains("Garden · À faire") && list.contains("Yes | No"), "{list}");
+    assert!(places.gives("q", Some("maybe"), None).is_none() && places.gives("gone", Some("yes"), None).is_none() && places.gives("q", None, Some("  ")).is_none());
+    places.open = Some("q".into());
+    assert_eq!(places.answers(), Some("q"));
+    assert_eq!(places.gives("q", Some("yes"), None).map(|given| given.stands), Some(Leaves::Soon));
+    assert!(places.gives("q", Some("no"), None).is_none() && places.answers().is_none());
+    assert!(part(&places, Part::Rows).contains("Vous avez répondu : Yes | Annuler"));
+    // Read again without it, it stays where it stood; one that did not leave is asked again.
+    places.waits(from_value(json!([wait("n", "news", 29)])).unwrap());
+    assert_eq!(places.waits.iter().flatten().map(|one| one.id.as_str()).collect::<Vec<_>>(), ["n", "q"]);
+    places.given_stands("q", Leaves::Failed);
+    assert!(part(&places, Part::Over).contains("Yes") && part(&places, Part::Dock).contains("n’est pas partie"));
+}
+
+#[test]
+fn a_link_goes_where_this_app_or_a_site_is_never_elsewhere() {
+    let mut places = board(&[], &[]);
+    places.spot.root = "/app".into();
+    for (link, goes) in [("#chat?run=1", Some("/app/#chat?run=1")), ("/v1/a.png", Some("/app/v1/a.png")), ("https://example.org/x", Some("https://example.org/x")), ("//example.org/x", None), ("javascript:alert(1)", None), ("data:text/html,x", None)] {
+        assert_eq!(places.address(link).as_deref(), goes, "{link}");
+    }
+}

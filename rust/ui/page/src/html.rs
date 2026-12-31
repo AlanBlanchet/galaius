@@ -137,8 +137,8 @@ pub fn write_block(out: &mut String, block: &Block, marked: bool) {
     }
     if let Some(address) = block.goes.as_ref().filter(|_| name == "a") {
         attribute(out, "href", address);
-        // A file opens beside the page, another screen in its place.
-        if address.contains("/v1/") {
+        // A file and another site open beside the page, another screen in its place.
+        if address.contains("/v1/") || address.starts_with("http") {
             out.push_str(" target=_blank rel=noopener");
         }
     }
@@ -146,7 +146,14 @@ pub fn write_block(out: &mut String, block: &Block, marked: bool) {
         attribute(out, "aria-label", called);
     }
     out.push('>');
-    block.kids.iter().for_each(|kid| write(out, kid));
+    // Each thing in it is known by its own mark, where each has a name.
+    let own = marked && block.opens();
+    for kid in &block.kids {
+        match kid {
+            Node::Block(kid) if own => write_block(out, kid, true),
+            kid => write(out, kid),
+        }
+    }
     out.extend(["</", name, ">"]);
 }
 
@@ -161,9 +168,9 @@ pub fn shown(block: &Block) -> String {
 }
 
 /// Blocks, each marked.
-pub fn rows(rows: &[Block]) -> String {
+pub fn rows<'a>(rows: impl IntoIterator<Item = &'a Block>) -> String {
     let mut out = String::new();
-    rows.iter().for_each(|row| write_block(&mut out, row, true));
+    rows.into_iter().for_each(|row| write_block(&mut out, row, true));
     out
 }
 

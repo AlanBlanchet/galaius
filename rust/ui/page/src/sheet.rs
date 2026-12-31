@@ -2,8 +2,9 @@
 
 use std::fmt::Write as _;
 
-use galaius_screen::conversation::{Conversation, Part};
+use galaius_screen::conversation::Part;
 use galaius_screen::look::{Along, Colour, Look, Place, Style, WIDE};
+use galaius_screen::node::Block;
 use galaius_screen::sign::Sign;
 
 use crate::html;
@@ -64,6 +65,9 @@ fn declarations(style: &Style, wide: bool) -> String {
     if style.slides { say("overflow-x", "auto".into()) }
     if style.whole { say("width", "100%".into()); say("max-height", "65vh".into()); say("object-fit", "contain".into()) }
     if style.wraps { say("flex-wrap", "wrap".into()) }
+    if let Some(high) = style.band { say("width", "100%".into()); say("height", px(high)) }
+    if style.scrolls { say("overflow-y", "auto".into()); say("overscroll-behavior-y", "contain".into()); say("min-height", "0".into()) }
+    if style.column { say("flex", if wide { "1 1 0" } else { "0 0 84%" }.into()); say("min-width", if wide { "240px" } else { "0" }.into()); say("scroll-snap-align", "start".into()) }
     if style.lines > 0 {
         say("display", "-webkit-box".into());
         say("-webkit-box-orient", "vertical".into());
@@ -78,7 +82,7 @@ const BONES: &str = "*{box-sizing:border-box;-webkit-tap-highlight-color:transpa
 p,h2,h3,h4,ul,ol,blockquote,pre{margin:0;padding:0;font:inherit}ul,ol{list-style-position:outside}ul{list-style-type:disc}li{display:list-item!important}\
 button{appearance:none;border:0;padding:0;margin:0;background:none;color:inherit;font:inherit;text-align:inherit;cursor:pointer}\
 textarea::placeholder{color:var(--c4);opacity:1}textarea{appearance:none;border:0;outline:0;background:none;color:inherit;font:inherit;resize:none;width:100%;field-sizing:content;max-height:30vh}\
-span{white-space:pre-wrap;overflow-wrap:anywhere}svg{fill:currentColor;display:block}a{color:var(--c6)}a[class]{color:inherit;text-decoration:none}b{font-weight:600}code{font:.9em ui-monospace,monospace}\
+span{white-space:pre-wrap;overflow-wrap:anywhere}svg{fill:currentColor;display:block}:where(a){color:var(--c6)}:where(a[class]){color:inherit;text-decoration:none}b{font-weight:600}code{font:.9em ui-monospace,monospace}\
 img{object-fit:cover;display:block}table{border-collapse:collapse}table,tr,td,th{text-align:left;vertical-align:top}table{display:block!important}tr{display:table-row!important}td,th{display:table-cell!important}.signs{display:none}\
 @keyframes turn{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}:focus-visible{outline:2px solid var(--c6);outline-offset:2px}";
 
@@ -109,13 +113,16 @@ pub fn css() -> String {
         "@media(min-width:{WIDE}px){{{wide}}}\
         #screen{{position:fixed;inset:0 0 auto;height:var(--high,100dvh)}}#middle{{flex:1 1 0;min-height:0;position:relative}}\
         #scroll,#over{{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-anchor:none}}\
-        #scroll{{display:flex;flex-direction:column-reverse}}#over:empty,#joined:empty{{display:none}}#over{{padding-inline:max({0}px,50% - {1}px)!important;max-width:none!important}}\
+        #scroll{{display:flex;flex-direction:column-reverse}}#scroll[class]{{flex-direction:column}}#over:empty,#joined:empty,#dock:empty{{display:none}}#over{{padding-inline:max({0}px,50% - {1}px)!important;max-width:none!important}}\
         #over.come{{animation:come .16s ease-out}}@keyframes come{{from{{opacity:0;transform:translateY(8px)}}}}\
         #rows>*,#over>*{{content-visibility:auto;contain-intrinsic-size:auto 160px;flex:none}}#over>*{{contain-intrinsic-size:auto 44px}}\
-        #rows,.dock{{width:100%;margin-inline:auto;flex:none}}#bar{{border-top:1px solid var(--c{2});padding-bottom:env(safe-area-inset-bottom)}}",
+        #dock{{max-width:694px}}#rows,.dock{{width:100%;margin-inline:auto;flex:none}}#bar{{border-top:1px solid var(--c{2});padding-bottom:env(safe-area-inset-bottom)}}\
+        #scroll[class]~#over{{padding-inline:max(16px,50% - {3}px)!important}}#scroll.still{{overflow:hidden}}.still>#rows,.still>#rows>#r-lanes{{flex:1 1 0!important;min-height:0}}.still>#rows>*{{content-visibility:visible!important;contain-intrinsic-size:none!important}}\
+        #r-lanes{{scroll-snap-type:x proximity;overscroll-behavior-x:contain;scrollbar-width:none}}",
         12,
         1134 / 2 - 24,
         Colour::Line as usize,
+        670 / 2,
     );
     out
 }
@@ -166,48 +173,71 @@ fn script(written: &str) -> String {
     written.lines().map(str::trim).filter(|line| !line.starts_with("//")).collect::<Vec<_>>().join("\n")
 }
 
+/// A screen on its way to a page.
+pub struct Drawn<'a> {
+    pub english: bool,
+    pub root: &'a str,
+    /// The page this one takes the place of.
+    pub today: &'a str,
+    pub title: &'a str,
+    /// What its program is told of it.
+    pub facts: String,
+    pub rows: Look,
+    /// It opens at its end and grows from there, as a conversation; else it is read from its top, as a whole or, `still`, column
+    /// by column.
+    pub up: bool,
+    pub still: bool,
+    pub part: &'a dyn Fn(Part) -> Vec<Block>,
+    /// The box that never leaves.
+    pub dock: Option<Block>,
+}
+
 /// The page: its words first, its program after them.
-pub fn page(shown: &Conversation, files: &Files, answer: &Answer) -> String {
-    let facts = &shown.facts;
-    let (nonce, root) = (escaped(&answer.nonce), escaped(&facts.root));
-    let part = |part: Part| html::rows(&shown.part(part));
+pub fn page(shown: &Drawn<'_>, files: &Files, answer: &Answer) -> String {
+    let (nonce, root) = (escaped(&answer.nonce), escaped(shown.root));
+    let part = |part: Part| html::rows(&(shown.part)(part));
     // The app's own name of where it stands, read by every program of its pages.
     let mut out = format!(
         "<!doctype html><html lang={}><meta charset=utf-8><script nonce=\"{nonce}\" data-keep=\"{}\">{}</script>\
          <meta name=viewport content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=app-base content=\"{root}\" data-back=\"{}\"><link rel=icon type=image/png href=\"{root}/icons/icon-192.png\"><title>{}</title>",
-        if facts.english { "en" } else { "fr" },
+        if shown.english { "en" } else { "fr" },
         escaped(&answer.keep),
         script(include_str!("head.js")),
-        escaped(&facts.today),
-        escaped(&facts.title),
+        escaped(shown.today),
+        escaped(shown.title),
     );
     if !files.letters.is_empty() {
         let letters = escaped(&files.letters);
         let _ = write!(out, "<link rel=preload as=font type=font/woff2 crossorigin href=\"{letters}\"><style nonce=\"{nonce}\">@font-face{{font-family:Rubik;src:url(\"{letters}\") format('woff2');font-weight:300 900;font-display:swap}}</style>");
     }
     let mut kept = String::new();
-    html::attribute(&mut kept, "data-facts", &serde_json::to_string(facts).unwrap_or_default());
-    for (name, value) in [("data-keep", &answer.keep), ("data-version", &files.version), ("data-script", &files.script), ("data-program", &files.program), ("data-worker", &files.worker), ("data-scope", &files.scope), ("data-today", &facts.today)] {
+    html::attribute(&mut kept, "data-facts", &shown.facts);
+    for (name, value) in [("data-keep", answer.keep.as_str()), ("data-version", &files.version), ("data-script", &files.script), ("data-program", &files.program), ("data-worker", &files.worker), ("data-scope", &files.scope), ("data-today", shown.today)] {
         html::attribute(&mut kept, name, value);
     }
-    let mut dock = String::new();
-    html::write(&mut dock, &shown.dock().into());
+    // The box he writes in: always there, with what he joined over it; or here only while something is answered in it.
+    let dock = match &shown.dock {
+        Some(dock) => {
+            let mut held = format!("<div class=\"dock l{}\"><div id=joined class=l{}>{}</div>", Look::Dock as usize, Look::Shelf as usize, part(Part::Joined));
+            html::write(&mut held, &dock.clone().into());
+            held + "</div>"
+        }
+        None => format!("<div id=dock class=\"dock l{}\">{}</div>", Look::Dock as usize, part(Part::Dock)),
+    };
+    let reads = if shown.up { "" } else if shown.still { " class=still" } else { " class=down" };
     let _ = write!(
         out,
         "<style nonce=\"{nonce}\">{}</style><body>{}<main id=screen class=l{}{kept}><header id=head>{}</header>\
-         <div id=middle><div id=scroll><div id=rows class=l{}>{}</div></div><div id=over class=l{}>{}</div></div>\
-         <div class=\"dock l{}\"><div id=joined class=l{}>{}</div>{dock}</div><nav id=bar class=l{}>{}</nav></main>",
+         <div id=middle><div id=scroll{reads}><div id=rows class=l{}>{}</div></div><div id=over class=l{}>{}</div></div>\
+         {dock}<nav id=bar class=l{}>{}</nav></main>",
         css(),
         signs(),
         Look::Screen as usize,
         part(Part::Head),
-        Look::Rows as usize,
+        shown.rows as usize,
         part(Part::Rows),
         Look::Over as usize,
         part(Part::Over),
-        Look::Dock as usize,
-        Look::Shelf as usize,
-        part(Part::Joined),
         Look::Bar as usize,
         part(Part::Bar),
     );

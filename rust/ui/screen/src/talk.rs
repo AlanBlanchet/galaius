@@ -36,8 +36,9 @@ pub trait Place: 'static {
     fn runs(&self, work: Pending<()>);
     /// Shows `blocks` as `part`, in their order; what he reads and selected stays under his eyes.
     fn draws(&self, part: Part, blocks: &[Block]);
-    /// What stands over the conversation is `over` now: its address says so, and the way back leaves it.
-    fn stands(&self, over: Over);
+    /// What stands over the screen is `over` now (« » : nothing), as an address names it: its own says so, and the way back
+    /// leaves it.
+    fn stands(&self, over: &str);
     /// The files he picks, each its name and its bytes.
     fn picks(&self) -> Pending<Vec<(String, Vec<u8>)>>;
     /// It is not his to read any more: nothing of it stays, here or kept.
@@ -61,6 +62,10 @@ pub trait Place: 'static {
     fn writes(&self, words: &str);
     /// The box takes what he types next.
     fn listens(&self) {}
+    /// Whether he has the screen before him.
+    fn seen(&self) -> bool {
+        true
+    }
     /// The words he had not sent, kept on this device under `name` (None: none).
     fn kept(&self, name: &str) -> Option<String>;
     fn keeps(&self, name: &str, words: Option<&str>);
@@ -235,21 +240,20 @@ impl<P: Platform, H: Place> Talk<P, H> {
         }));
     }
 
-    /// The questions that wait on him, those of its project where it has one; `now`: he answered, or one may have changed.
+    /// What waits on him, whatever the project (it is as quick to read as one's, and counted on its key); `now`: he answered, or one may have changed.
     fn reads_asks(&self, now: bool) {
         let held = &self.0;
         let clock = held.place.now();
         let Some(client) = held.client.borrow().clone().filter(|_| now || clock - held.asked.get() >= ASKS) else { return };
         held.asked.set(clock);
-        let project = held.shown.borrow().facts.project.as_ref().map(|project| format!("/projects/{}", encode(&project.id))).unwrap_or_default();
-        let answer = client.ask(Plain::<Waits>::read(format!("/workspaces/{}{project}/for-you", encode(&held.workspace))));
+        let answer = client.ask(Plain::<Waits>::read(format!("/workspaces/{}/for-you", encode(&held.workspace))));
         let talk = self.clone();
         held.place.runs(Box::pin(async move {
             // Read later when it fails: what is shown stays.
             let Ok(read) = answer.await else { return };
-            let before = talk.0.shown.borrow().asks.clone();
+            let before = (talk.0.shown.borrow().asks.clone(), talk.0.shown.borrow().waiting);
             talk.0.shown.borrow_mut().waits(read);
-            if talk.0.shown.borrow().asks != before {
+            if (&talk.0.shown.borrow().asks, talk.0.shown.borrow().waiting) != (&before.0, before.1) {
                 talk.draws();
             }
         }));
@@ -428,7 +432,7 @@ impl<P: Platform, H: Place> Talk<P, H> {
         }
         held.shown.borrow_mut().opened = Opened::Unread;
         if !said {
-            held.place.stands(over);
+            held.place.stands(&over.word());
         }
         self.draws();
         self.reads_over();
@@ -627,6 +631,8 @@ impl<P: Platform, H: Place> Talk<P, H> {
                 held.shown.borrow_mut().joined.retain(|one| one.key != *key);
                 self.draws();
             }
+            // What the lists alone hold.
+            Press::Open(_) | Press::Whole(_) | Press::Past | Press::Undo(_) | Press::Change | Press::Drop(_) => {}
         }
     }
 

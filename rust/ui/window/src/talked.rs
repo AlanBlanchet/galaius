@@ -44,12 +44,18 @@ fn leads(address: &str, run: &str) -> Leads {
     if let Some(file) = address.strip_prefix("/v1").filter(|path| path.starts_with('/')) {
         return Leads::File(Bytes::at(file.to_owned()));
     }
+    // The lists have a page of their own; the window draws one of them.
+    if place.starts_with("y/") {
+        return Leads::Place("#chat?project=*&news=1".into());
+    }
+    if place.starts_with("b/") {
+        return Leads::Web(place.to_owned());
+    }
     if said_of(place, "run").as_deref() != Some(run) {
         return Leads::Place(place.to_owned());
     }
     match said_of(place, "agent") {
         Some(agent) => Leads::Agent(agent),
-        None if said_of(place, "board").is_some() => Leads::Web(place.to_owned()),
         None => Leads::Usual,
     }
 }
@@ -178,7 +184,7 @@ mod tests {
         let today = format!("/{}", usual(run, Some("p")));
         assert_eq!(leads(&today, run), Leads::Usual);
         assert_eq!(leads(&format!("{today}&agent=x"), run), Leads::Agent("x".into()));
-        assert_eq!(leads(&format!("{today}&board=1"), run), Leads::Web(format!("{}&board=1", &today[1..])));
+        assert_eq!((leads("/b/p?c=x", run), leads("/y/all?c=x", run)), (Leads::Web("b/p?c=x".into()), Leads::Place("#chat?project=*&news=1".into())));
         assert_eq!(leads("/#chat?project=*", run), Leads::Place("#chat?project=*".into()));
         assert_eq!(leads("/v1/files/a.pdf", run), Leads::File(Bytes::at("/files/a.pdf".into())));
     }

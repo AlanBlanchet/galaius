@@ -13,12 +13,19 @@ crate-type = ["cdylib", "rlib"]
 name = "galaius-page"
 path = "src/main.rs"
 
+# Which screens the browser's program holds: a page starts the one of its own screens, so none downloads another's.
+[features]
+default = ["talk", "lists"]
+talk = []
+lists = []
+
 [dependencies]
 galaius-screen = { path = "../screen" }
 galaius-ui-core = { path = "../core", default-features = false }
 serde_json = "1"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+serde = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
@@ -28,3 +35,4 @@ web-sys = { version = "0.3", features = ["CacheStorage", "Clipboard", "CssStyleD
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+web-time = "1"

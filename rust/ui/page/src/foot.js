@@ -1,15 +1,15 @@
 // The page's program, once its words are shown; then the copy kept on the device.
 {
   const page = document.documentElement, screen = document.getElementById("screen"), { keep, version, script, program, worker, scope, today, facts } = screen.dataset;
-  const field = document.querySelector("textarea"), scroll = document.getElementById("scroll");
+  // The box he writes in is there from the start, or only while something is answered in it.
+  const box = () => screen.querySelector("textarea"), scroll = document.getElementById("scroll"), holds = (id) => Boolean(document.getElementById(id)?.firstChild);
   const tag = () => (document.cookie.match(/(?:^|; )galaius_copies=([^;]*)/) || [])[1] || "";
   // A phone's keyboard takes its room from the page, not over it.
   if (window.visualViewport) visualViewport.onresize = () => { page.style.setProperty("--high", `${visualViewport.height}px`); scrollTo(0, 0); };
   // A browser that does not grow a box with its words.
-  if (field && !CSS.supports("field-sizing", "content")) {
-    const grow = () => { field.style.height = "0"; field.style.height = `${field.scrollHeight}px`; };
-    field.addEventListener("input", grow);
-    field.addEventListener("written", grow);
+  if (!CSS.supports("field-sizing", "content")) {
+    const grow = ({ target }) => { if (target.tagName === "TEXTAREA") { target.style.height = "0"; target.style.height = `${target.scrollHeight}px`; } };
+    for (const what of ["input", "written"]) screen.addEventListener(what, grow, true);
   }
   // He signed out, or someone else signed in, elsewhere: his words leave this page too.
   const leavesHim = () => {
@@ -23,7 +23,7 @@
   let early = null;
   const presses = ({ target }) => { early = target.closest?.("[data-p]") ?? early; };
   const enters = (event) => {
-    if (event.target !== field || event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    if (event.target.tagName !== "TEXTAREA" || event.key !== "Enter" || event.shiftKey || event.isComposing) return;
     event.preventDefault();
     early = screen.querySelector('[data-p^="send"]');
   };
@@ -39,7 +39,8 @@
   // again, once, with what he typed; then the page before it.
   const lost = async () => {
     do await pause(1000); while (Date.now() - leaving < 10000 || !(await fetch(script).catch(() => null)));
-    if (keep && field?.value) try { localStorage.setItem(`galaius-draft ${keep} ${JSON.parse(facts).run}`, field.value); } catch {}
+    const { run } = JSON.parse(facts), typed = box()?.value;
+    if (keep && run && typed) try { localStorage.setItem(`galaius-draft ${keep} ${run}`, typed); } catch {}
     const said = `galaius-lost ${version}`, again = !sessionStorage.getItem(said);
     sessionStorage.setItem(said, "1");
     await Promise.all(["galaius-pages", "galaius-files"].map((kept) => caches.delete(kept))).catch(() => {});
@@ -49,7 +50,7 @@
     const workers = navigator.serviceWorker;
     if (!keep || !worker || !workers) return;
     let next = false;
-    const still = () => scroll.scrollTop > -24 && !field?.value && getSelection().isCollapsed && !document.getElementById("over").firstChild && !document.getElementById("joined").firstChild;
+    const still = () => Math.abs(scroll.scrollTop) < 24 && !box()?.value && getSelection().isCollapsed && !holds("over") && !holds("joined");
     workers.onmessage = ({ data, ports }) => {
       if (data?.kind === "still") ports[0].postMessage(tag());
       if (data?.kind === "version" && data.version !== version) next = true;

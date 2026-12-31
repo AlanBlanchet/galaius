@@ -1,18 +1,18 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::task::noop_waker;
 use galaius_ui_core::client::{Error, Server, Session};
-use galaius_ui_core::platform::{Call, Clock, Pending, Platform, Reply, Store, Transport};
+use galaius_ui_core::platform::{Call, Pending, Platform, Reply, Store, Transport};
 use galaius_ui_core::tokens::Theme;
 use galaius_ui_core::words::Language;
 
-use super::{Place, Talk};
-use crate::conversation::{Conversation, Over, Part};
-use crate::node::{Block, Press};
+use super::Talk;
+use crate::conversation::{Conversation, Over};
+use crate::node::Press;
+use crate::talk::Place as _;
+use crate::tried::{Seen, Window};
 
 /// A server of one conversation: two older pages, a newest one, and what is written to it.
 #[derive(Clone, Default)]
@@ -147,114 +147,6 @@ impl Platform for Here {
     }
 }
 
-#[derive(Clone)]
-struct Never;
-
-impl Clock for Never {
-    fn rest(&self, _: Duration) -> Pending<()> {
-        Box::pin(std::future::pending())
-    }
-}
-
-/// A window with no picture: what it was asked to do.
-#[derive(Clone, Default)]
-struct Window(Rc<Seen>);
-
-#[derive(Default)]
-struct Seen {
-    work: RefCell<Vec<Pending<()>>>,
-    keys: RefCell<HashMap<&'static str, Vec<String>>>,
-    address: RefCell<Vec<Over>>,
-    gone: RefCell<bool>,
-    near: RefCell<bool>,
-    copied: RefCell<String>,
-    shown: RefCell<Vec<String>>,
-    field: RefCell<String>,
-    kept: RefCell<HashMap<String, String>>,
-}
-
-impl Window {
-    /// Runs all that can go on until nothing does.
-    fn settles(&self) {
-        let waker = noop_waker();
-        let mut turn = std::task::Context::from_waker(&waker);
-        for _ in 0..50 {
-            let work: Vec<_> = self.0.work.borrow_mut().drain(..).collect();
-            let rest: Vec<_> = work.into_iter().filter_map(|mut one| one.as_mut().poll(&mut turn).is_pending().then_some(one)).collect();
-            self.0.work.borrow_mut().extend(rest);
-        }
-    }
-
-    fn rows(&self) -> Vec<String> {
-        self.part("rows")
-    }
-
-    fn part(&self, part: &str) -> Vec<String> {
-        self.0.keys.borrow().get(part).cloned().unwrap_or_default()
-    }
-}
-
-impl Place for Window {
-    type Clock = Never;
-
-    fn clock(&self) -> Never {
-        Never
-    }
-    fn now(&self) -> f64 {
-        10.0
-    }
-    fn runs(&self, work: Pending<()>) {
-        self.0.work.borrow_mut().push(work);
-    }
-    fn draws(&self, part: Part, blocks: &[Block]) {
-        self.0.keys.borrow_mut().insert(part.name(), blocks.iter().filter_map(|block| block.key.clone()).collect());
-    }
-    fn stands(&self, over: Over) {
-        self.0.address.borrow_mut().push(over);
-    }
-    fn picks(&self) -> Pending<Vec<(String, Vec<u8>)>> {
-        Box::pin(std::future::ready(vec![("a.txt".into(), b"abc".to_vec())]))
-    }
-    fn gone(&self) {
-        *self.0.gone.borrow_mut() = true;
-    }
-    fn near_top(&self) -> bool {
-        *self.0.near.borrow()
-    }
-    fn ends(&self) -> (bool, bool) {
-        (*self.0.near.borrow(), !*self.0.near.borrow())
-    }
-    fn first_seen(&self) -> Option<String> {
-        self.rows().last().cloned()
-    }
-    fn shows(&self, key: &str) {
-        self.0.shown.borrow_mut().push(key.to_owned());
-    }
-    fn hears(&self) -> Pending<Option<Vec<u8>>> {
-        Box::pin(std::future::ready(Some(vec![1, 2])))
-    }
-    fn to_end(&self) {}
-    fn copies(&self, words: &str) {
-        *self.0.copied.borrow_mut() = words.into();
-    }
-    fn written(&self) -> String {
-        self.0.field.borrow().clone()
-    }
-    fn writes(&self, words: &str) {
-        *self.0.field.borrow_mut() = words.into();
-    }
-    fn kept(&self, name: &str) -> Option<String> {
-        self.0.kept.borrow().get(name).cloned()
-    }
-    fn keeps(&self, name: &str, words: Option<&str>) {
-        let mut kept = self.0.kept.borrow_mut();
-        match words {
-            Some(words) => drop(kept.insert(name.into(), words.into())),
-            None => drop(kept.remove(name)),
-        }
-    }
-}
-
 fn opened(here: &Here, window: &Window) -> Talk<Here, Window> {
     let talk = Talk::new(here.clone(), window.clone(), Conversation::default());
     talk.begins(None);
@@ -337,7 +229,7 @@ fn what_he_opens_over_it_is_in_the_address_and_leaves_the_conversation_where_it_
     assert_eq!((window.part("over"), window.rows()), (vec!["title".to_owned(), "agent-a1".into()], rows));
     // Where it stood, said by the address itself, is not written there again.
     talk.stands(Over::Nothing, true);
-    assert_eq!((window.part("over").len(), window.0.address.borrow().clone()), (0, vec![Over::Agents]));
+    assert_eq!((window.part("over").len(), window.0.address.borrow().clone()), (0, ["agents=1"].map(String::from).to_vec()));
 }
 
 #[test]
@@ -356,7 +248,7 @@ fn a_step_is_read_whole_and_left_for_its_work() {
     talk.pressed(&Press::Copy("returned".into()));
     assert_eq!(*window.0.copied.borrow(), "a.txt");
     talk.pressed(&Press::Shut);
-    assert_eq!(window.0.address.borrow().clone(), [Over::Line(10, 1), Over::Work(10)]);
+    assert_eq!(window.0.address.borrow().clone(), ["line=10.1", "work=10"]);
 }
 
 #[test]
@@ -436,7 +328,7 @@ fn a_question_is_answered_on_its_card_by_a_press_or_in_his_words_and_none_of_the
     here.0.lock().unwrap().asks = true;
     let talk = opened(&here, &window);
     // Where it was asked, before the line that came after it; another conversation's, and what only tells, are not here.
-    assert_eq!(window.rows(), ["older", "asks-q1", "c"]);
+    assert_eq!((window.rows(), talk.0.shown.borrow().waiting), (["older", "asks-q1", "c"].map(String::from).to_vec(), 2));
     here.0.lock().unwrap().refuses = true;
     talk.pressed(&Press::Own("q1".into()));
     assert_eq!(window.part("joined"), ["own"]);

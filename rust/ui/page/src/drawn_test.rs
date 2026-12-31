@@ -29,7 +29,7 @@ fn an_address_that_names_a_work_shows_it_and_a_record_it_cannot_read_stops_nothi
 
 #[test]
 fn another_screen_or_broken_words_are_a_failure_never_a_page() {
-    assert!(draw(asked("").replace("conversation", "board").as_bytes()).is_err());
+    assert!(draw(asked("").replace("conversation", "another").as_bytes()).is_err());
     assert!(draw(b"{").is_err() && draw(b"").is_err());
 }
 
@@ -41,4 +41,21 @@ fn what_an_agent_nests_without_end_is_drawn_and_a_line_never_takes_a_part_of_the
     }
     let page = draw(asked("").replace(r#""id":"b""#, r#""id":"over""#).as_bytes()).unwrap();
     assert_eq!(page.matches("id=over").count() + page.matches("id=\"over\"").count(), 1);
+}
+
+#[test]
+fn a_board_and_what_waits_are_drawn_from_their_reads_and_a_late_one_is_said() {
+    let asked = |screen: &str, reads: &str| format!(r#"{{"screen":"{screen}","root":"/app","workspace":"w","run":"p","c":"old","lang":"fr","clock":60,"nonce":"n","keep":"k1","today":"/app/#chat?project=p&board=1","project":{{"id":"p","name":"Mon projet"}}{reads}}}"#);
+    let board = r#","board":{"asks":[{"id":"a-1","title":"Une <demande>","state":"building","last_asked":"2026-12-01T09:00:00Z","times":3}],"build":null}"#;
+    let waits = r#","waits":{"total":1,"items":[{"id":"q","text":"Lequel ?","what":"question","created_at":"2026-12-01T09:00:00Z","project":{"id":"p","name":"Mon projet"},"answers":[{"key":"0","label":"Le premier"}],"own_words":true,"press":"here"}]},"replies":null"#;
+    let page = draw(asked("board", &format!("{board}{waits}")).as_bytes()).unwrap();
+    for held in ["<title>Tableau · Mon projet</title>", "Une &lt;demande&gt;", "×3", "Lequel ?", "href=\"/app/c/old\"", "href=\"/app/y/all?c=old\"", "id=scroll class=still", "&quot;list&quot;:&quot;board&quot;", "data-p=\"open a-1\"", "<div id=dock class=\"dock"] {
+        assert!(page.contains(held), "{held}\n{page}");
+    }
+    let page = draw(asked("board", &format!(r#"{board}{waits},"card":"q""#)).as_bytes()).unwrap();
+    assert!(page.contains("Le premier") && page.contains("<textarea"));
+    let page = draw(asked("board", board).as_bytes()).unwrap();
+    assert!(page.contains("Le tableau arrive"));
+    let page = draw(asked("waits", waits).as_bytes()).unwrap();
+    assert!(page.contains("Mon projet · Question") && page.contains("id=scroll class=down"));
 }
