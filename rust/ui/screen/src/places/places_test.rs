@@ -144,3 +144,43 @@ fn a_link_goes_where_this_app_or_a_site_is_never_elsewhere() {
         assert_eq!(places.address(link).as_deref(), goes, "{link}");
     }
 }
+
+#[test]
+fn his_projects_stand_by_day_then_name_each_on_its_conversation_and_what_is_in_none_opens_over_them() {
+    let mut places = Places { spot: Spot { list: List::Projects, root: "/app".into(), clock: 60, ..Spot::default() }, now: NOW, ..Places::default() };
+    assert_eq!((places.ready(), part(&places, Part::Rows).as_str()), (false, "Vos projets arrivent"));
+    places.projects = Some(from_value(json!([
+        {"id": "a", "name": "Shop", "colour": "red", "last_activity_at": "2026-12-31T08:00:00Z"},
+        {"id": "b", "name": "Garden", "colour": "of tomorrow", "last_activity_at": "2026-12-31T11:28:00Z"},
+        {"id": "c", "name": "New"},
+        {"id": "d", "name": "Old", "last_activity_at": "2026-12-07T10:00:00Z"},
+    ])).unwrap());
+    // Without his conversations yet, each opens on the page that knows them.
+    let goes = |places: &Places| places.part(Part::Rows).iter().filter_map(|row| row.goes.clone()).collect::<Vec<_>>();
+    assert_eq!(goes(&places), ["b", "a", "d", "c"].map(|id| format!("/app/#chat?project={id}")));
+    assert_eq!(part(&places, Part::Rows).lines().last(), Some("NW | New | Rien demandé pour l’instant"));
+    let row = |run: &str, projects: serde_json::Value, more: serde_json::Value| {
+        let mut row = json!({"run_id": run, "title": format!("Talk {run}"), "state": "done", "updated_at": "2026-12-31T11:28:00Z", "projects": projects});
+        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        row
+    };
+    places.rows = Some(from_value(json!([
+        row("s/1", json!(["a"]), json!({"listed": "working", "agents": 3, "machine_name": "desk"})),
+        row("asked", json!(["a"]), json!({"by_agents": true, "updated_at": "2026-12-31T11:29:00Z"})),
+        row("later", json!(["b"]), json!({"updated_at": "2026-12-31T11:29:00Z"})),
+        row("ongoing", json!(["b"]), json!({"state": "lost", "listed": "a new one", "parts": [{"run_id": "later"}]})),
+        row("alone", json!([]), json!({"ended_why": "usage_limit"})),
+        row("theirs", json!([]), json!({"by_agents": true})),
+    ])).unwrap());
+    places.waits(from_value(json!([{"id": "q", "text": "Which?", "what": "question", "created_at": "2026-12-31T09:00:00Z", "project": {"id": "d", "name": "Old"}}, {"id": "n", "text": "Told", "what": "news", "created_at": "2026-12-31T09:00:00Z", "project": {"id": "a", "name": "Shop"}}])).unwrap());
+    assert_eq!(goes(&places), ["/app/c/ongoing", "/app/c/s%2F1", "/app/#chat?project=d", "/app/#chat?project=c"]);
+    let rows = part(&places, Part::Rows);
+    assert_eq!(rows.lines().collect::<Vec<_>>(), [
+        "GR | Garden | à l’instant", "SH | Shop | à l’instant | 3 tâches | desk | En cours", "OL | Old | 7 déc. | 1 à faire", "NW | New | Rien demandé pour l’instant", "Sans projet | 1 conversation",
+    ]);
+    assert!(places.part(Part::Over).is_empty() && places.answers().is_none());
+    places.open = Some("loose".into());
+    assert_eq!(part(&places, Part::Over), "Sans projet\nTalk alone | à l’instant | Limite d’usage atteinte");
+    let bar = places.part(Part::Bar);
+    assert_eq!((bar.len(), said(&bar[0]).as_str(), bar[0].press.clone()), (5, "Retour", Some(Press::Shut)));
+}

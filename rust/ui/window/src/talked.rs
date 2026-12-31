@@ -48,6 +48,9 @@ fn leads(address: &str, run: &str) -> Leads {
     if place.starts_with("y/") {
         return Leads::Place("#chat?project=*&news=1".into());
     }
+    if place.starts_with("p/") {
+        return Leads::Place("#chat?project=*".into());
+    }
     if place.starts_with("b/") {
         return Leads::Web(place.to_owned());
     }
@@ -184,7 +187,7 @@ mod tests {
         let today = format!("/{}", usual(run, Some("p")));
         assert_eq!(leads(&today, run), Leads::Usual);
         assert_eq!(leads(&format!("{today}&agent=x"), run), Leads::Agent("x".into()));
-        assert_eq!((leads("/b/p?c=x", run), leads("/y/all?c=x", run)), (Leads::Web("b/p?c=x".into()), Leads::Place("#chat?project=*&news=1".into())));
+        assert_eq!((leads("/b/p?c=x", run), leads("/y/all?c=x", run), leads("/p/all", run)), (Leads::Web("b/p?c=x".into()), Leads::Place("#chat?project=*&news=1".into()), Leads::Place("#chat?project=*".into())));
         assert_eq!(leads("/#chat?project=*", run), Leads::Place("#chat?project=*".into()));
         assert_eq!(leads("/v1/files/a.pdf", run), Leads::File(Bytes::at("/files/a.pdf".into())));
     }

@@ -125,7 +125,16 @@ pub fn id(key: &str) -> String {
 pub fn write_block(out: &mut String, block: &Block, marked: bool) {
     let name = element(block);
     out.extend(["<", name]);
-    class(out, block.look);
+    match block.tint {
+        None => class(out, block.look),
+        Some(tint) => {
+            out.push_str(" class=\"l");
+            number(out, block.look as usize);
+            out.push_str(" t");
+            number(out, tint as usize);
+            out.push('"');
+        }
+    }
     if let Some(key) = &block.key {
         attribute(out, "id", &id(key));
     }

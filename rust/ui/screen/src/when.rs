@@ -7,7 +7,7 @@ use crate::words::Words as _;
 const DAY: i64 = 86_400;
 
 /// The day of `at` (s) on a clock `minutes` from UTC, from 1970.
-fn day_of(at: f64, minutes: i32) -> i64 {
+pub fn day_of(at: f64, minutes: i32) -> i64 {
     (at as i64 + i64::from(minutes) * 60).div_euclid(DAY)
 }
 

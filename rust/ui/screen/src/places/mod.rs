@@ -19,11 +19,12 @@ use crate::words::{Language, Words as _};
 
 mod board;
 mod card;
+mod projects;
 pub mod told;
 mod waits;
 
 pub use board::Slot;
-use told::{Card, Lane, Reply, Request};
+use told::{Card, Lane, Line, Reply, Request, Row};
 
 /// The list shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Read)]
@@ -33,6 +34,8 @@ pub enum List {
     Board,
     /// « Pour vous »: of one project, or of all.
     Waits,
+    /// All his projects.
+    Projects,
 }
 
 /// Where he stands. A page carries it from the server to its program.
@@ -52,6 +55,8 @@ pub struct Spot {
     pub english: bool,
     /// His clock, in minutes from UTC.
     pub clock: i32,
+    /// His projects as they were drawn, for the program that takes them over; empty elsewhere.
+    pub lines: Vec<Line>,
 }
 
 /// An answer or a reply he gave here.
@@ -85,6 +90,11 @@ pub struct Places {
     pub now: f64,
     pub cards: Option<Vec<Card>>,
     pub waits: Option<Vec<Waiting>>,
+    pub projects: Option<Vec<Line>>,
+    /// His conversations; the list of projects stands without them.
+    pub rows: Option<Vec<Row>>,
+    /// The conversation each project opened on the last time they were read here: its id, by the project's.
+    pub opened_on: Vec<(String, String)>,
     pub replies: Vec<Reply>,
     pub dealt: BTreeMap<String, DateTime<Utc>>,
     /// A read this list needs failed, and nothing was read before.
@@ -118,6 +128,11 @@ impl Spot {
     }
 
     fn projects(&self) -> String {
+        format!("{}/p/all", self.root)
+    }
+
+    /// The same list on the page this one takes the place of.
+    fn projects_today(&self) -> String {
         format!("{}/#chat?project=*", self.root)
     }
 
@@ -125,7 +140,7 @@ impl Spot {
     pub fn list(&self, list: List) -> String {
         let (at, of) = match (list, &self.project) {
             (List::Board, Some(project)) => ("b", encode(&project.id)),
-            (List::Board, None) => return self.projects(),
+            (List::Board, None) | (List::Projects, _) => return self.projects(),
             (List::Waits, _) => ("y", "all".into()),
         };
         let from = if self.from.is_empty() { String::new() } else { format!("?c={}", encode(&self.from)) };
@@ -144,7 +159,11 @@ impl Places {
 
     /// Whether what it needs is read.
     pub fn ready(&self) -> bool {
-        self.waits.is_some() && (self.spot.list != List::Board || self.cards.is_some())
+        match self.spot.list {
+            List::Board => self.waits.is_some() && self.cards.is_some(),
+            List::Waits => self.waits.is_some(),
+            List::Projects => self.projects.is_some(),
+        }
     }
 
     /// What waits on him here, what he answered here among it: it says so where it stood.
@@ -211,7 +230,7 @@ impl Places {
     }
 
     fn over(&self) -> bool {
-        self.more || self.opened().is_some()
+        self.more || self.loose_open() || self.opened().is_some()
     }
 
     fn back(&self) -> Block {
@@ -236,7 +255,11 @@ impl Places {
     }
 
     pub fn title(&self) -> String {
-        let list = if self.spot.list == List::Board { self.language().board() } else { self.language().for_you() };
+        let list = match self.spot.list {
+            List::Board => self.language().board(),
+            List::Waits => self.language().for_you(),
+            List::Projects => return self.language().projects_all().to_owned(),
+        };
         self.spot.project.as_ref().map_or_else(|| list.to_owned(), |project| format!("{list} · {}", project.name))
     }
 
@@ -249,6 +272,11 @@ impl Places {
     pub fn part(&self, part: Part) -> Vec<Block> {
         let language = self.language();
         match part {
+            Part::Head if self.spot.list == List::Projects => vec![self.projects_head()],
+            Part::Bar if self.spot.list == List::Projects => frame::keys(self.apps(), 0),
+            Part::Dock if self.spot.list == List::Projects => vec![self.asks_new()],
+            Part::Rows if self.spot.list == List::Projects => if self.ready() { self.projects() } else { vec![self.unread()] },
+            Part::Over if self.loose_open() => self.loose_rows(),
             Part::Head => {
                 let name = self.spot.project.as_ref().map_or(language.projects_all(), |project| project.name.as_str());
                 vec![frame::head(language, name, None, Ways { back: self.back(), projects: self.spot.projects() }, self.places())]
@@ -276,7 +304,7 @@ impl Places {
         let language = self.language();
         let (says, leaving) = match self.spot.list {
             List::Board => (language.board(), self.cards.iter().flatten().filter(|card| self.waiting_reply(&card.id).is_some()).count()),
-            List::Waits => (language.for_you(), 0),
+            _ => (language.for_you(), 0),
         };
         let leaves = (leaving > 0).then(|| block(Look::BoardLeaves).with(Node::Sign(Sign::Later, Look::SmallSign)).with(words(if leaving == 1 { language.one_leaves().to_owned() } else { language.many_leave().replace("{}", &leaving.to_string()) })).into());
         block(Look::BoardHead).key("title").with(block(Look::BoardTitle).role(Role::Heading(2)).with(words(says))).all(leaves)
@@ -284,14 +312,14 @@ impl Places {
 
     /// The list is not read yet, or its read failed.
     fn unread(&self) -> Block {
-        let (language, board) = (self.language(), self.spot.list == List::Board);
+        let language = self.language();
         let quiet = |says: &str| block(Look::Quiet).key("unread").with(words(says));
-        match (self.failed, board) {
-            (false, true) => quiet(language.board_comes()),
-            (false, false) => quiet(language.for_you_comes()),
-            (true, true) => quiet(language.board_failed()).press(Press::Reread),
-            (true, false) => quiet(language.for_you_failed()).press(Press::Reread),
-        }
+        let (comes, failed) = match self.spot.list {
+            List::Board => (language.board_comes(), language.board_failed()),
+            List::Waits => (language.for_you_comes(), language.for_you_failed()),
+            List::Projects => (language.projects_come(), language.projects_failed()),
+        };
+        if self.failed { quiet(failed).press(Press::Reread) } else { quiet(comes) }
     }
 
     /// The box he answers in, and what his words will do.

@@ -69,6 +69,8 @@ impl Painter {
             .when_some(style.ground, |on, ground| on.bg(self.tint(ground)))
             .when_some(style.ink, |on, ink| on.text_color(self.tint(ink)))
             .when_some(style.edge, |on, edge| on.border_1().border_color(self.tint(edge)))
+            .when(style.ruled, |on| on.border_b_1().border_color(self.tint(Colour::Line)))
+            .when(style.centred, |on| on.justify_center())
             .when(size > 0.0, |on| on.text_size(px(size)))
             .when(line > 0.0, |on| on.line_height(px(line)))
             .when(weight > 0, |on| on.font_weight(FontWeight(f32::from(weight))))
@@ -149,7 +151,7 @@ impl Painter {
         if style.only.is_some_and(|only| only != self.wide) {
             return div().into_any_element();
         }
-        let on = self.dressed(div(), &style);
+        let on = self.dressed(div(), &style).when_some(block.tint, |on, tint| on.bg(self.tint(tint)));
         let on = match block.role {
             Role::List | Role::Numbered => on.children(block.kids.iter().enumerate().map(|(at, kid)| {
                 let mark = if block.role == Role::Numbered { format!("{}.", at + 1) } else { "•".into() };

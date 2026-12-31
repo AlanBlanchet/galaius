@@ -3,9 +3,9 @@
 
 /// A colour by what it is for: its value on light grounds, then on dark ones (0xRRGGBB).
 macro_rules! colours {
-    ($($name:ident $light:literal $dark:literal;)*) => {
+    ($($(#[$doc:meta])* $name:ident $light:literal $dark:literal;)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub enum Colour { $($name),* }
+        pub enum Colour { $($(#[$doc])* $name),* }
 
         impl Colour {
             pub const ALL: &'static [Self] = &[$(Self::$name),*];
@@ -30,6 +30,40 @@ colours! {
     Line 0xd9_dc_ee 0x3b_2e_52;
     Bad 0xb8_0f_43 0xff_86_a3;
     Inset 0xf3_f4_fa 0x19_11_27;
+    /// How much waits on him in a project, and its words.
+    Call 0xff_6f_5b 0xff_6f_5b;
+    CallInk 0x20_13_2f 0x20_13_2f;
+    White 0xff_ff_ff 0xff_ff_ff;
+    /// The accents of a project's tile, by the names the server keeps them under (`Colour::accent`).
+    Pink 0xb9_47_6a 0xa4_43_60;
+    Cyan 0x00_89_a6 0x00_7b_93;
+    Mint 0x00_8f_68 0x00_80_5f;
+    Azure 0x00_7f_bf 0x00_72_a9;
+    Red 0xbc_49_43 0xa7_45_40;
+    Teal 0x00_8e_8e 0x00_7f_7f;
+    Blue 0x30_74_ca 0x30_69_b2;
+    Magenta 0xb0_4a_87 0x9c_45_79;
+    Green 0x1d_8b_3d 0x25_7c_3a;
+    Sky 0x00_86_b0 0x00_78_9c;
+}
+
+impl Colour {
+    /// The accent called `name`, where there is one.
+    pub fn accent(name: &str) -> Option<Self> {
+        Some(match name {
+            "pink" => Self::Pink,
+            "cyan" => Self::Cyan,
+            "mint" => Self::Mint,
+            "azure" => Self::Azure,
+            "red" => Self::Red,
+            "teal" => Self::Teal,
+            "blue" => Self::Blue,
+            "magenta" => Self::Magenta,
+            "green" => Self::Green,
+            "sky" => Self::Sky,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -89,6 +123,10 @@ pub struct Style {
     pub only: Option<bool>,
     /// A picture as large as its room, all of it seen.
     pub whole: bool,
+    /// What it holds stands in its middle, along it.
+    pub centred: bool,
+    /// A thin line under it.
+    pub ruled: bool,
     /// A band as wide as its room, this high.
     pub band: Option<f32>,
     /// Higher than its room, it scrolls alone.
@@ -100,7 +138,7 @@ pub struct Style {
 
 const PLAIN: Style = Style {
     along: Along::Down, place: Place::Fill, gap: 0.0, pad: [0.0; 4], out: [0.0; 4], ground: None, ink: None, edge: None, round: [0.0; 4], letters: (0.0, 0.0, 0),
-    grows: false, ends: false, widest: None, share: None, side: None, least: None, mono: false, slides: false, turns: false, wraps: false, lines: 0, only: None, whole: false, band: None, scrolls: false, column: false,
+    grows: false, ends: false, widest: None, share: None, side: None, least: None, mono: false, slides: false, turns: false, wraps: false, lines: 0, only: None, whole: false, centred: false, ruled: false, band: None, scrolls: false, column: false,
 };
 
 /// As wide as this, a place is a computer's; under it, a phone's.
@@ -303,5 +341,21 @@ looks! {
     ItemWhen Style { along: Along::Flow, ..PLAIN };
     ItemTitle Style { along: Along::Flow, letters: (16.0, 22.0, 600), ..PLAIN };
     ItemLine Style { along: Along::Flow, letters: (14.0, 20.0, 400), lines: 2, ..PLAIN };
+    /// His projects: the page's own ground, one line each, what stands under its name.
+    Lines Style { pad: [0.0, 12.0, 24.0, 12.0], ground: Some(Colour::Card), ..PLAIN }, wide Style { pad: [8.0, 24.0, 24.0, 24.0], ground: Some(Colour::Card), round: [22.0; 4], widest: Some(717.0), ..PLAIN };
+    ListTitle Style { along: Along::Flow, lines: 1, grows: true, letters: (24.0, 32.0, 700), ..PLAIN };
+    ListKeyBare Style { along: Along::Across, place: Place::Middle, pad: [12.0, 10.0, 12.0, 10.0], round: [14.0; 4], least: Some(44.0), ..PLAIN };
+    LineKey Style { along: Along::Across, place: Place::Middle, gap: 20.0, pad: [6.0, 8.0, 6.0, 16.0], least: Some(60.0), ruled: true, ..PLAIN };
+    LineWords Style { gap: 4.0, grows: true, ..PLAIN };
+    LineHead Style { along: Along::Across, place: Place::Middle, gap: 8.0, ..PLAIN };
+    LineName Style { along: Along::Flow, lines: 1, grows: true, letters: (14.0, 20.0, 600), ..PLAIN };
+    LineNote Style { along: Along::Across, place: Place::Middle, gap: 8.0, letters: (12.0, 18.0, 400), ..PLAIN };
+    LinePc Style { along: Along::Flow, lines: 1, ..PLAIN };
+    LineStrong Style { letters: (12.0, 18.0, 600), ..PLAIN };
+    LineCalls Style { ground: Some(Colour::Call), ink: Some(Colour::CallInk), round: [9.0; 4], pad: [0.0, 5.0, 0.0, 5.0], letters: (12.0, 18.0, 600), ..PLAIN };
+    LineSign Style { side: Some(16.0), ..PLAIN };
+    Tile Style { along: Along::Across, place: Place::Middle, side: Some(24.0), round: [12.0; 4], centred: true, ink: Some(Colour::White), ground: Some(Colour::Quiet), letters: (11.0, 24.0, 700), ..PLAIN };
+    TileBare Style { along: Along::Across, place: Place::Middle, side: Some(24.0), round: [12.0; 4], centred: true, edge: Some(Colour::Edge), ..PLAIN };
+    BoxHint Style { along: Along::Flow, pad: [12.0, 8.0, 12.0, 8.0], ink: Some(Colour::Quiet), letters: (16.0, 24.0, 400), grows: true, ..PLAIN };
     ItemKeys Style { along: Along::Across, place: Place::Middle, gap: 8.0, wraps: true, pad: [0.0, 16.0, 12.0, 16.0], ..PLAIN };
 }

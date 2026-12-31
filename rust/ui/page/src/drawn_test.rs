@@ -59,3 +59,14 @@ fn a_board_and_what_waits_are_drawn_from_their_reads_and_a_late_one_is_said() {
     let page = draw(asked("waits", waits).as_bytes()).unwrap();
     assert!(page.contains("Mon projet · Question") && page.contains("id=scroll class=down"));
 }
+
+#[test]
+fn his_projects_are_drawn_from_their_own_read_alone_or_with_the_two_others() {
+    let asked = |reads: &str| format!(r#"{{"screen":"projects","root":"/app","workspace":"w","lang":"fr","clock":60,"nonce":"n","today":"/app/#chat?project=*","projects":[{{"id":"p","name":"Mon <projet>","colour":"red"}}]{reads}}}"#);
+    let page = draw(asked(r#","rows":null,"waits":null"#).as_bytes()).unwrap();
+    for held in ["<title>Tous les projets</title>", "Mon &lt;projet&gt;", "href=\"/app/#chat?project=p\"", "href=\"/app/#home\"", "&quot;list&quot;:&quot;projects&quot;"] {
+        assert!(page.contains(held), "{held}\n{page}");
+    }
+    let page = draw(asked(r#","rows":[{"run_id":"r","title":"T","state":"done","listed":"working","projects":["p"],"last_at":"2026-12-01T09:00:00Z"}],"waits":{"items":[]}"#).as_bytes()).unwrap();
+    assert!(page.contains("href=\"/app/c/r\"") && page.contains("En cours"));
+}

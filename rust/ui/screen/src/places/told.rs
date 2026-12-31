@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use galaius_ui_core::api::RunState;
 use galaius_ui_core::read::Read;
+use serde::Serialize;
 
 /// Where a request stands.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Read)]
@@ -44,6 +46,55 @@ impl Stands {
             Self::Building | Self::Deploying => Lane::Doing,
             Self::Live | Self::Answered | Self::Closed => Lane::Done,
         }
+    }
+}
+
+/// One of his projects.
+#[derive(Debug, Clone, Default, PartialEq, Read, Serialize)]
+#[serde(default)]
+pub struct Line {
+    pub id: String,
+    pub name: String,
+    /// The accent he gave its tile, by name.
+    pub colour: Option<String>,
+    pub last_activity_at: Option<DateTime<Utc>>,
+}
+
+/// A conversation, as his list of projects shows it.
+#[derive(Debug, Clone, Default, PartialEq, Read)]
+#[serde(default)]
+pub struct Row {
+    pub run_id: String,
+    pub title: String,
+    pub state: Option<RunState>,
+    /// How it stands with the agents under it.
+    pub listed: Option<RunState>,
+    pub ended_why: Option<String>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub last_at: Option<DateTime<Utc>>,
+    pub machine_name: Option<String>,
+    pub agents: usize,
+    pub projects: Vec<String>,
+    /// The runs it went on through.
+    pub parts: Vec<Part>,
+    /// An agent started it, not him; he may read it, not write in it.
+    pub by_agents: bool,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Read)]
+#[serde(default)]
+pub struct Part {
+    pub run_id: String,
+}
+
+impl Row {
+    pub fn stands(&self) -> Option<RunState> {
+        self.listed.or(self.state)
+    }
+
+    pub fn moved(&self) -> Option<DateTime<Utc>> {
+        self.last_at.or(self.updated_at)
     }
 }
 

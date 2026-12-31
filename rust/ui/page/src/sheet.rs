@@ -63,6 +63,8 @@ fn declarations(style: &Style, wide: bool) -> String {
     if style.mono { say("font-family", "ui-monospace,monospace".into()) }
     if style.turns { say("animation", "turn 1s linear infinite".into()) }
     if style.slides { say("overflow-x", "auto".into()) }
+    if style.centred { say("justify-content", "center".into()) }
+    if style.ruled { say("border-bottom", format!("1px solid {}", colour(Colour::Line))) }
     if style.whole { say("width", "100%".into()); say("max-height", "65vh".into()); say("object-fit", "contain".into()) }
     if style.wraps { say("flex-wrap", "wrap".into()) }
     if let Some(high) = style.band { say("width", "100%".into()); say("height", px(high)) }
@@ -106,6 +108,10 @@ pub fn css() -> String {
             let _ = write!(wide, ".l{}{{{large}}}", *look as usize);
         }
     }
+    // A block's own ground, over its look's.
+    for tint in Colour::ALL.iter().skip(Colour::White as usize + 1) {
+        let _ = write!(out, ".t{0}{{background:var(--c{0})!important}}", *tint as usize);
+    }
     // The rows open at their end and stay there with no program; one out of sight is not laid out. What stands over them
     // covers them, and they keep their place under it.
     let _ = write!(
@@ -118,11 +124,12 @@ pub fn css() -> String {
         #rows>*,#over>*{{content-visibility:auto;contain-intrinsic-size:auto 160px;flex:none}}#over>*{{contain-intrinsic-size:auto 44px}}\
         #dock{{max-width:694px}}#rows,.dock{{width:100%;margin-inline:auto;flex:none}}#bar{{border-top:1px solid var(--c{2});padding-bottom:env(safe-area-inset-bottom)}}\
         #scroll[class]~#over{{padding-inline:max(16px,50% - {3}px)!important}}#scroll.still{{overflow:hidden}}.still>#rows,.still>#rows>#r-lanes{{flex:1 1 0!important;min-height:0}}.still>#rows>*{{content-visibility:visible!important;contain-intrinsic-size:none!important}}\
-        #r-lanes{{scroll-snap-type:x proximity;overscroll-behavior-x:contain;scrollbar-width:none}}",
+        #r-lanes{{scroll-snap-type:x proximity;overscroll-behavior-x:contain;scrollbar-width:none}}#rows.l{4}{{min-height:100%}}",
         12,
         1134 / 2 - 24,
         Colour::Line as usize,
         670 / 2,
+        Look::Lines as usize,
     );
     out
 }

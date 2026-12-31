@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::conversation::Part;
 use crate::node::Press;
-use crate::places::told::{Cards, Replies, Requests};
+use crate::places::told::{Cards, Line, Replies, Requests, Row};
 use crate::places::{Given, Leaves, List, Places};
 use crate::talk::Place;
 
@@ -59,13 +59,22 @@ fn named(query: &str) -> (Option<String>, bool) {
 }
 
 impl<P: Platform, H: Place> Visit<P, H> {
-    pub fn new(platform: P, place: H, shown: Places) -> Self {
+    pub fn new(platform: P, place: H, mut shown: Places) -> Self {
+        let lines = std::mem::take(&mut shown.spot.lines);
+        if !lines.is_empty() {
+            shown.opened_on = lines.iter().filter_map(|line| Some((line.id.clone(), place.kept(&format!("galaius-opens {}", line.id))?))).collect();
+            shown.projects = Some(lines);
+        }
         Self(Rc::new(Held { place, platform, shown: RefCell::new(shown), client: RefCell::default(), reading: Cell::default(), again: Cell::default(), early: RefCell::default() }))
     }
 
     /// Reads it, and again as long as the place lives, as `client` where he is signed in already.
     pub fn begins(&self, client: Option<Client<P>>) {
         let visit = self.clone();
+        // His projects as they were drawn, each on the conversation it opened on before: his conversations are long to read.
+        if !self.0.shown.borrow().opened_on.is_empty() {
+            self.draws();
+        }
         self.0.place.runs(Box::pin(async move {
             let held = &visit.0;
             let client = match client {
@@ -117,6 +126,10 @@ impl<P: Platform, H: Place> Visit<P, H> {
             let spot = &held.shown.borrow().spot;
             (spot.workspace.clone(), spot.list, spot.project.as_ref().map(|project| project.id.clone()))
         };
+        let projects = (list == List::Projects).then(|| {
+            let lines = client.ask(Plain::<Vec<Line>>::read(format!("/workspaces/{}/projects", encode(&workspace))));
+            (lines, client.ask(Plain::<Vec<Row>>::read(format!("/workspaces/{}/project-conversations?limit=50", encode(&workspace)))))
+        });
         let board = project.filter(|_| list == List::Board).map(|project| {
             let cards = client.ask(Plain::<Cards>::read(format!("/workspaces/{}/projects/{}/asks?cards=1", encode(&workspace), encode(&project))));
             (cards, client.ask(Plain::<Replies>::read(format!("/news/replies?workspace={}", encode(&workspace)))))
@@ -126,7 +139,16 @@ impl<P: Platform, H: Place> Visit<P, H> {
             Some((cards, replies)) => (Some(cards.await), Some(replies.await)),
             None => (None, None),
         };
-        let first = if list == List::Board { cards.as_ref().and_then(|cards| cards.as_ref().err()) } else { waits.as_ref().err() };
+        let (lines, rows) = match projects {
+            Some((lines, rows)) => (Some(lines.await), Some(rows.await)),
+            None => (None, None),
+        };
+        // The read this list cannot do without.
+        let first = match list {
+            List::Board => cards.as_ref().and_then(|cards| cards.as_ref().err()),
+            List::Waits => waits.as_ref().err(),
+            List::Projects => lines.as_ref().and_then(|lines| lines.as_ref().err()),
+        };
         if let Some(Error::SignedOut) = first {
             return held.place.gone();
         }
@@ -139,7 +161,16 @@ impl<P: Platform, H: Place> Visit<P, H> {
         {
             let shown = &mut held.shown.borrow_mut();
             shown.now = held.place.now();
-            shown.failed = cards.as_ref().is_some_and(Result::is_err) || waits.is_err();
+            shown.failed = first.is_some() || (list == List::Board && waits.is_err());
+            if let Some(Ok(lines)) = lines {
+                shown.projects = Some(lines);
+            }
+            if let Some(Ok(rows)) = rows {
+                shown.rows = Some(rows);
+                for (project, run) in shown.opens_on() {
+                    held.place.keeps(&format!("galaius-opens {project}"), Some(&run));
+                }
+            }
             // What was read before stays.
             if let Some(Ok(cards)) = cards {
                 shown.cards = Some(cards.asks);

@@ -36,9 +36,16 @@ pub fn head(language: Language, name: &str, state: Option<Node>, ways: Ways, key
 
 /// The keys at the bottom of a phone, always there.
 pub fn bar(language: Language, back: Block, keys: [Key; 4]) -> Vec<Block> {
-    let mut bar = vec![Block { look: Look::BarKey, ..back }.key("bar-0").with(block(Look::BarSigns).with(Node::Sign(Sign::Back, Look::KeySign))).with(words(language.back()))];
-    for (at, key) in keys.into_iter().enumerate() {
-        bar.push(Block { look: if key.lit { Look::BarKeyLit } else { Look::BarKey }, ..key.on }.key(format!("bar-{}", at + 1)).with(block(Look::BarSigns).with(Node::Sign(key.sign, Look::KeySign)).all(counted(key.count))).with(words(key.says)));
+    let mut bar = self::keys([Key { sign: Sign::Back, says: language.back(), count: 0, lit: false, on: back }], 0);
+    bar.extend(self::keys(keys, 1));
+    bar
+}
+
+/// `keys` of that bar, the first at place `from`.
+pub fn keys<const N: usize>(keys: [Key; N], from: usize) -> Vec<Block> {
+    let mut bar = Vec::with_capacity(N);
+    for key in keys {
+        bar.push(Block { look: if key.lit { Look::BarKeyLit } else { Look::BarKey }, ..key.on }.key(format!("bar-{}", from + bar.len())).with(block(Look::BarSigns).with(Node::Sign(key.sign, Look::KeySign)).all(counted(key.count))).with(words(key.says)));
     }
     bar
 }
