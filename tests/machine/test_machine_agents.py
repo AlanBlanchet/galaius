@@ -250,15 +250,15 @@ def test_a_galaius_folder_moved_away_refuses_projects_typed(base: Path, tmp_path
     assert refused.value.refusal.reason == "folder_closed" and not any((elsewhere / "projects").iterdir())
 
 
-@pytest.mark.parametrize("signs_in", [True, False])
-def test_every_feature_a_runner_names_is_read_by_the_server(signs_in: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A PC with no held sign-in (Windows) still takes held logins: the held login is put there at launch, never a
-    # « signed out » program while one is held.
-    monkeypatch.setattr(AgentPrograms, "HELD_SIGN_IN", signs_in)
+@pytest.mark.parametrize("terminals", [True, False])
+def test_every_feature_a_runner_names_is_read_by_the_server(terminals: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A PC with no pseudo-terminal (Windows) signs a held login in too: only a program that draws on a terminal is refused
+    # there (`AgentPrograms.install`), never the whole computer.
+    monkeypatch.setattr(AgentPrograms, "TERMINALS", terminals)
     said = MachineRunner.features()
     assert PcFeatures.of(said).said() == said   # nothing it names is dropped as unknown
     named = PcFeatures.of(said).named
-    assert PcFeature.HELD_LOGINS in named and (PcFeature.HELD_SIGN_IN in named) is signs_in
+    assert {PcFeature.HELD_LOGINS, PcFeature.HELD_SIGN_IN} <= set(named)
 
 
 def test_with_the_fence_on_an_agent_writes_its_own_project_folder_only(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
