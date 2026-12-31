@@ -1,8 +1,8 @@
 """Which of his logins a run may move to, and what its fence binds there (2026-11-28 threat review and tester round of the
 login walk): a workflow step never leaves its login; a login walked to must have a usage reading under his switch rule, the
 one his app holds, read once before it is refused (his server's, else its program's); a window past its reset counts from
-zero; a run his server steers keeps its login until its vendor refuses it; a run started again walks from the login it
-was on; a fence follows the login it runs on."""
+zero; a conversation of his leaves a login at his share for another of his under it, whatever opened its turn; a run started
+again walks from the login it was on; a fence follows the login it runs on."""
 
 import asyncio
 import functools
@@ -22,6 +22,7 @@ from galaius_core import (
     SubscriptionLimits,
     UsageWindow,
 )
+from galaius_core.identity.subscriptions import LoginIdentity
 
 from galaius.agents import agent_queue, messaging
 from galaius.agents import registry as reg
@@ -42,7 +43,7 @@ from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered
 from galaius.machine.connection import runs as machine_runs
 from galaius.usage_dialects import CountedTokens
 from tests.agents.limits.test_agent_subscriptions import _Claude, _Codex
-from tests.agents.limits.test_resume_swap import _stopped_run, _week_line
+from tests.agents.limits.test_resume_swap import FABLE_POOL, _stopped_run, _week_line
 from tests.agents.limits.test_start_logins import login, starts
 from tests.support import register_run
 from tests.support.agents import install_provider, read_usage
@@ -160,14 +161,79 @@ async def test_with_his_switch_off_a_held_login_waits_whatever_the_others_hold(s
         await starts()
 
 
-@pytest.mark.parametrize(("origin", "moves"), [("pc", True), ("web", False), (None, False)])
-def test_a_resume_leaves_a_login_at_his_share_only_where_his_pc_steers_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, origin: str | None, moves: bool) -> None:
+@pytest.mark.parametrize("origin", ["pc", "web", None])
+def test_a_resume_leaves_a_login_at_his_share_whoever_started_the_conversation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, origin: str | None) -> None:
     _, logins, _ = _stopped_run(monkeypatch, tmp_path)
     read_usage(logins["a"], 96)
     read_usage(logins["b"], 2)
     run = reg.save_run(reg.get_run("r1").model_copy(update={"origin": origin})) or reg.get_run("r1")
     step = walk.open_for(run)
-    assert step is not None and step.unit.login == (logins["b"].id if moves else logins["a"].id)
+    assert step is not None and step.unit == walk.Unit("claude", "fable-fixture", logins["b"].id)
+
+
+#: What opened the next turn of a conversation of his: (its sender, whether the login it sits on is his explicit pick there).
+OPENED = [pytest.param("child", False, id="woken by its child's report"), pytest.param("peer", False, id="woken by a peer's message"),
+          pytest.param("operator", False, id="a message he typed"), pytest.param("child", True, id="his explicit pick, woken by a report")]
+
+
+@pytest.mark.parametrize(("sender", "picked"), OPENED)
+@pytest.mark.parametrize("origin", ["web", None])
+def test_whatever_opens_a_turn_of_his_conversation_it_leaves_a_login_at_his_share_and_says_so(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, origin: str | None, sender: str, picked: bool) -> None:
+    """Owner 2026-12-31 « We are at 97% usage. Why isn't it switching on the other account ? »: conversations started from the app stayed
+    on an account past his 95 %, turn after turn, each turn opened by a report rather than by him."""
+    _, logins, session = _stopped_run(monkeypatch, tmp_path)
+    for name, one in logins.items():
+        one.identify(LoginIdentity(account=f"{name}@example.org", login=f"{ord(name):016x}"))
+    read_usage(logins["a"], 96)
+    reg.save_run(reg.get_run("r1").model_copy(update={"origin": "pc" if picked else origin}))
+    if picked:
+        reg.steered_by_server("r1")   # his server placed it on this login (`AgentMoveRequest`)
+    if sender == "child":
+        register_run("child", pid=None, agent="tester", parent_run_id="r1", origin="pc")
+    elif sender == "peer":
+        register_run("peer", pid=None, agent="tester", origin="web")
+    messaging.deliver_message("r1", "the report", sender=sender)
+    agent_queue.dispatch("r1")
+    run = reg.get_run("r1")
+    assert (run.subscription_id, run.model, run.provider_session_id) == (logins["b"].id, "fable-fixture", session), "the same conversation, resumed on his other login"
+    assert (logins["b"].folder / f"{session}.jsonl").exists()
+    assert [event.text for event in reg.read_events("r1") if event.kind == "message" and event.from_run == reg.HANDOVER_SENDER] == \
+        ["Claude (a@example.org) à 96\u00a0% de la semaine, votre seuil est de 95\u00a0% — suite sur Claude (b@example.org)"]
+
+
+@pytest.mark.parametrize(("others", "origin", "changed"), [
+    pytest.param(99, "web", {}, id="no other login of his under his share"),
+    pytest.param(None, "web", {}, id="the others never read"),
+    pytest.param(2, "workflow", {}, id="a workflow step"),
+    pytest.param(2, "web", {"subscription": RunSubscription(lent=True)}, id="a run lent to a member"),
+    pytest.param(2, None, {"continues_session": "vendor", "agent": None}, id="his editor's own conversation"),
+])
+def test_a_turn_with_no_login_of_his_to_go_to_still_runs_where_it_is(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, others: float | None, origin: str | None, changed: dict) -> None:
+    """Never a wait nor another program for a share: the login still answers."""
+    _, logins, _ = _stopped_run(monkeypatch, tmp_path)
+    read_usage(logins["a"], 96)
+    read_usage(None, 96)
+    if others is None:
+        logins["b"].observe((), whole=True)
+    else:
+        read_usage(logins["b"], others)
+    run = reg.get_run("r1").model_copy(update={"origin": origin, **changed})
+    reg.save_run(run)
+    step = walk.open_for(run)
+    assert step is not None and step.how(run) == "same"
+    with SpawnLine(limit=6, waiting_flag_minutes=5, waiting_gap_seconds=60, memory=None).resuming(run) as admitted:
+        assert admitted
+
+
+def test_a_conversation_never_loses_its_model_to_leave_a_login_at_his_share(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _, logins, _ = _stopped_run(monkeypatch, tmp_path)
+    read_usage(logins["a"], 96)
+    read_usage(None, 96)
+    quota.record_refusal("claude", "fable-fixture", said=FABLE_POOL, subscription=logins["b"].id)
+    run = reg.save_run(reg.get_run("r1").model_copy(update={"origin": "web"})) or reg.get_run("r1")
+    step = walk.open_for(run)
+    assert step is not None and step.unit == walk.Unit("claude", "fable-fixture", logins["a"].id)
 
 
 def test_a_resume_with_every_login_at_his_share_waits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -289,6 +355,14 @@ async def test_a_run_started_again_never_takes_an_own_login_at_his_share_or_unre
     free = login("y", used=5)
     run = await _again(old, tmp_path)
     assert (run.subscription_id, run.origin) == (free.id, origin), "his free login takes it; who started it stays as recorded"
+
+
+@pytest.mark.parametrize("free", [True, False])
+async def test_a_conversation_started_again_leaves_a_login_at_his_share_only_for_another_under_it(starts, tmp_path: Path, free: bool) -> None:
+    held, other = login("x", used=96), login("y", used=5 if free else 97)
+    read_usage(None, 97)
+    old = register_run("old", pid=None, agent="tester", subscription=_pin(held), origin="web", model="fixture-model")
+    assert (await _again(old, tmp_path)).subscription_id == (other.id if free else held.id)
 
 
 @pytest.mark.usefixtures("unfenced")

@@ -2016,8 +2016,8 @@ async def run_agent(
     not an agent run playing a role, and where this PC cannot build the fence.
 
     ``origin`` says who starts it (`registry.RunOrigin`): None is a web start when it carries ``choices``, else this PC's
-    own (a terminal, an agent); a child of a workflow step is one whatever it says. Only a start of this PC's own walks his
-    logins, and leaves one at a share of his switch rule (`Policy.switch`). ``asked_on`` is the login (program, subscription;
+    own (a terminal, an agent); a child of a workflow step is one whatever it says. A start the web offered
+    logins walks those; any other walks his, and leaves one at a share of his switch rule (`Policy.switch`). ``asked_on`` is the login (program, subscription;
     None this PC's own) a run started again was on: the walk's own, as the first ranked program's or the pin is at a start;
     every other login is taken only read under his shares. A run started again keeps its recorded ``origin``, None included.
 
@@ -2201,7 +2201,7 @@ async def run_agent(
     # or at his share hands it to the next at once. A workflow step, a member's lent run and a community agent keep their one;
     # a key spends cash and is no login walked.
     walking = choices is None and community is None and origin != "workflow" and not (pinned is not None and pinned.lent)
-    named_login = origin != "pc" or subscription is not None   # a login a person (or his server) named stays while its vendor runs it
+    named_login = subscription is not None   # a login named for this start stays while its vendor runs it
     # A program that cannot run here (off, not installed) has no login to walk or wait on: its candidates say why.
     walked_clis = [cli for cli, each in by_name.items() if walking and cli not in offered and each.auth_home_env and not _keyed(each)
                    and policy.provider_active(cli) and each.available()]
@@ -2221,6 +2221,8 @@ async def run_agent(
         """`cli`'s walked logins under his rule now: the ones a turn may take, and the holds of the ones it may not."""
         entries = {login: walk.switch_shut(cli, login, policy.switch, current=(cli, login) == current, kept=named_login, leaving=leaving)
                    for login in walkable[cli]}
+        if origin != "pc" and cli == current[0] and current[1] in entries and not any(entry is None and quota.shut(cli, None, subscription=login) is None for login, entry in entries.items()):
+            entries[current[1]] = None   # a conversation of his started again: its login still answers and no other may take it (`walk.of_run`)
         spares[cli] = [login for login, entry in entries.items() if entry is None]
         left = tuple(hold for login, entry in entries.items() if entry is not None and (hold := admission.Hold.switch_rule(
             cli, login, policy.switch, walked=(cli, login) != current, leaving=leaving)) is not None)
