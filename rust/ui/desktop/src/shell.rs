@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use galaius_ui_core::client::{Error, Server, Session};
 use galaius_ui_core::comeback::{Door, Waiting};
@@ -54,6 +54,8 @@ const HOME: &str = "home";
 /// How often the session the hidden web page renews is looked at while the Rust window lives on it: well within the time
 /// the server still takes the one before.
 const SESSION_LOOK: Duration = Duration::from_secs(60);
+/// How long the server may take to answer a press that leaves for the browser: past it, he presses again.
+const LEAVES_WITHIN: Duration = Duration::from_secs(60);
 /// How long the web page's window has to be drawn before the Rust screens' one closes behind it.
 const TAKEN_OVER: Duration = Duration::from_millis(250);
 
@@ -114,6 +116,10 @@ enum Told {
     Turned,
     /// A service's answer came to the port that press was given.
     Answered(String, Answer),
+    /// An address he pressed goes to the system browser.
+    Leaves(String),
+    /// Whether the browser opened; the name the page gave its asking, if it did ask.
+    Left(Option<String>, bool),
     /// Whether the system showed the notification the page named so.
     Notified(String, bool),
     /// Whether the server still takes the session kept (None: it did not answer).
@@ -335,7 +341,7 @@ location.reload();
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
 /// `pc`, which of his computers this is and how its connection stands (`Pc::said`; undefined until the app said it, the event `galaius:pc` at each
 /// change), `startPc`, which starts that connection again,
-/// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), `port`, where a service's sign-in comes back to, and `saving`, the files he saves: `draw` takes their lines, the rest carries his press on one, which the app takes for his only on the system's word: `Pressed`), and the page's own word once it is drawn (with its theme
+/// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), `port`, where a service's sign-in comes back to, `browse`, which opens another site's page in the system browser for his last press, however long the server took to give its address (answered `opened`, `failed`, or `unheard` when no press of his stands for it), and `saving`, the files he saves: `draw` takes their lines, the rest carries his press on one, which the app takes for his only on the system's word: `Pressed`), and the page's own word once it is drawn (with its theme
 /// and the language it drew in, which the platform writes on the page; said again when either changes). A platform
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
 /// (by a link, by the platform's own history calls, by going back). It also says whether a box he typed in (a text
@@ -357,13 +363,16 @@ const port=answered=>new Promise(opened=>{{if(press){{const before=press;press=n
 const shown=new Map();
 addEventListener("galaius:shown",event=>{{const said=event.detail,done=said&&shown.get(said.ask);if(done){{shown.delete(said.ask);done(said.shown===true)}}}});
 const notify=(title,body,link,front)=>{{const said={{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}};if(!front)return void post(said);return new Promise(done=>{{const ask=load+"-"+(++presses);shown.set(ask,done);post({{...said,ask}})}})}};
+const leaving=new Map();
+addEventListener("galaius:browser",event=>{{const said=event.detail,done=said&&leaving.get(said.ask);if(done){{leaving.delete(said.ask);done(said.said)}}}});
+const browse=url=>new Promise(done=>{{const ask=load+"-"+(++presses);leaving.set(ask,done);post({{kind:"browse",url:String(url),ask}})}});
 let draws=null;
 addEventListener("galaius:saving",event=>{{if(draws&&event.detail){{event.preventDefault();draws(event.detail)}}}});
 const saving=Object.freeze({{draw:drawn=>{{draws=drawn;post({{kind:"saving"}})}},press:(id,act)=>post({{kind:"file",id,act}}),folder:()=>post({{kind:"folder"}}),ask:on=>post({{kind:"ask",on:on===true}})}});
 let here;
 addEventListener("galaius:pc",event=>{{const said=event.detail;here=said?Object.freeze({{id:String(said.id),state:String(said.state)}}):null}},true);
 const startPc=()=>post({{kind:"startpc"}});
-Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify,port,saving,startPc,get pc(){{return here}}}})}});
+Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify,port,browse,saving,startPc,get pc(){{return here}}}})}});
 if(location.protocol==="about:")return;
 addEventListener("keydown",event=>{{if(event.key==="F5"||((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="r")){{event.preventDefault();location.reload()}}}},true);
 let place=location.hash;
@@ -544,6 +553,32 @@ impl App {
                 Err(error) => proxy.send_event(Told::SignInFailed(round, sign_in_words(&error, language))),
             };
         });
+    }
+
+    /// The system browser on `url`, off the window's own loop; how long he waited is said, with the site and never the
+    /// address (it may carry what signs him in). `ask`: the page's name for its asking, answered under it.
+    fn leaves(&self, url: String, ask: Option<String>) {
+        let (since, proxy) = (self.pressed.last(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let asked = Instant::now();
+            let opened = signin::browser_opened(&url);
+            eprintln!(
+                "galaius-desktop: the browser {} on {} in {} ms, asked {} after his press",
+                if opened { "opened" } else { "did not open" },
+                rules::origin(&url).unwrap_or_default(),
+                asked.elapsed().as_millis(),
+                since.map_or("unknown".to_owned(), |at| format!("{} ms", asked.duration_since(at).as_millis()))
+            );
+            let _ = proxy.send_event(Told::Left(ask, opened));
+        });
+    }
+
+    /// Tells the page what became of the address it handed over as `ask`: the server's own page, drawn or not yet.
+    fn left(&self, ask: &str, said: &str, view: &WebView) {
+        if view.url().is_ok_and(|url| rules::origin(&url).as_deref() == Some(self.origin.as_str())) {
+            let said = serde_json::json!({ "ask": ask, "said": said });
+            let _ = view.evaluate_script(&format!("window.dispatchEvent(new CustomEvent(\"galaius:browser\",{{detail:{said}}}))"));
+        }
     }
 
     /// Whether the Rust screens are the ones shown.
@@ -807,6 +842,28 @@ impl App {
             Told::Page(Said::Notify { title, body, link, ask }) => {
                 if ask.is_some() || !(window.is_visible() && window.is_focused() || self.opened.as_ref().is_some_and(|opened| opened.front)) {
                     notify(&title, &body, rules::place(link.as_deref()), self.language, self.proxy.clone(), ask);
+                }
+            }
+            Told::Page(Said::Browse { url, ask }) => {
+                // The web view forgets his press while the page waits for the server (WebKitGTK: a request sent when another one
+                // ends, a timer over one second), so the address it was then asked for was dropped in silence, and he pressed
+                // again (31 December 2026: three presses for one Google page). The app heard the press itself. Where every
+                // address is taken as his (the navigation handler, off Linux), this one is too.
+                if !rules::leaves(&self.origin, &url) {
+                    eprintln!("galaius-desktop: an address the page handed over is not one it may open");
+                    self.left(&ask, "failed", view);
+                } else if self.pressed.spend_within(LEAVES_WITHIN) || cfg!(not(target_os = "linux")) {
+                    self.leaves(url, Some(ask));
+                } else {
+                    eprintln!("galaius-desktop: no press of his stands for the page on {}", rules::origin(&url).unwrap_or_default());
+                    self.left(&ask, "unheard", view);
+                }
+            }
+            Told::Leaves(url) => self.leaves(url, None),
+            Told::Left(Some(ask), opened) => self.left(&ask, if opened { "opened" } else { "failed" }, view),
+            Told::Left(None, opened) => {
+                if !opened {
+                    notify(self.language.not_opened(), self.language.not_opened_words(), None, self.language, self.proxy.clone(), None);
                 }
             }
             Told::Notified(ask, shown) => {
@@ -1462,7 +1519,9 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             }
             Goes::Browser => {
                 if asked {
-                    let _ = signin::open_browser(url);
+                    let _ = proxy.send_event(Told::Leaves(url.to_owned()));
+                } else {
+                    eprintln!("galaius-desktop: a page on {} was not opened: no press of his asked for it", rules::origin(url).unwrap_or_default());
                 }
                 false
             }
@@ -1484,10 +1543,10 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         // rules), and does not take his place in the app either: a web address, the platform's own or anyone else's,
         // opens in the browser; anything else goes nowhere.
         .with_new_window_req_handler({
-            let origin = origin.clone();
+            let (origin, proxy) = (origin.clone(), proxy.clone());
             move |url, _| {
                 if (url.starts_with("http://") || url.starts_with("https://")) && matches!(rules::goes(&origin, &url), Goes::Stay | Goes::Browser) {
-                    let _ = signin::open_browser(&url);
+                    let _ = proxy.send_event(Told::Leaves(url));
                 }
                 NewWindowResponse::Deny
             }

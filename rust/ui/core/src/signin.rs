@@ -5,7 +5,7 @@
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -101,10 +101,42 @@ fn exchange(server: &Server, code: &str, verifier: &str) -> Result<WindowSession
     send_now(Call { url, headers: vec![("content-type", "application/json".into())], write: Some(("POST", body.into_bytes())) })?.taken()?.json()
 }
 
-/// The system browser on `url`.
-pub fn open_browser(url: &str) -> std::io::Result<()> {
+/// How long the system's opener is waited for: one still there is the browser itself, started by this very opening.
+const HANDS_OVER: Duration = Duration::from_secs(8);
+
+/// The system's opener, started on `url`.
+fn opener(url: &str) -> std::io::Result<std::process::Child> {
     let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
-    std::process::Command::new(program).arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(drop)
+    std::process::Command::new(program).arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+}
+
+/// The system browser on `url`. Its opener is waited for aside: an ended one nobody waits for stays in the system's list.
+pub fn open_browser(url: &str) -> std::io::Result<()> {
+    let opener = opener(url)?;
+    std::thread::spawn(move || ends(opener));
+    Ok(())
+}
+
+/// The same, and whether it opened, as the opener says it: waited for here, never on a window's own thread.
+pub fn browser_opened(url: &str) -> bool {
+    let Ok(mut opener) = opener(url) else { return false };
+    let limit = Instant::now() + HANDS_OVER;
+    loop {
+        match opener.try_wait() {
+            // Windows' own opener ends on 1 whatever it did.
+            Ok(Some(how)) => return cfg!(windows) || how.success(),
+            Ok(None) if Instant::now() < limit => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                std::thread::spawn(move || ends(opener));
+                return true;
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+fn ends(mut opener: std::process::Child) {
+    let _ = opener.wait();
 }
 
 #[cfg(test)]
