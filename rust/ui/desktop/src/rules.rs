@@ -51,6 +51,25 @@ pub fn goes(server: &str, url: &str) -> Goes {
     }
 }
 
+/// The host and port `host[:port]` stands for over https, however it is written: the usual port named or left empty, the
+/// name closed by a dot.
+fn at_https(host: &str) -> (String, u32) {
+    let (name, port) = host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|byte| byte.is_ascii_digit())).unwrap_or((host, ""));
+    (name.trim_end_matches('.').to_ascii_lowercase(), port.parse().unwrap_or(443))
+}
+
+/// Whether a page may hand `url` to the system browser itself: another site's page over https, as `goes` lets one out, and
+/// written as the web view writes an address (nothing the browser would read otherwise, no name before the host).
+pub fn leaves(server: &str, url: &str) -> bool {
+    let host = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or("");
+    goes(server, url) == Goes::Browser
+        && server.to_ascii_lowercase().strip_prefix("https://").is_none_or(|own| at_https(own) != at_https(host))
+        && url.len() <= 8192
+        && !host.is_empty()
+        && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte))
+        && url.bytes().all(|byte| byte.is_ascii_graphic() && !b"\"<>\\`{}".contains(&byte))
+}
+
 /// What a page tells the app (`window.ipc.postMessage`, one JSON object).
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -89,6 +108,9 @@ pub enum Said {
     Port { ask: String },
     /// That press started nothing: its port closes.
     Shut { ask: String },
+    /// His press leaves for `url`, which the server answered with: the system browser opens it (`leaves`), and the page is
+    /// told under `ask` whether it did.
+    Browse { url: String, ask: String },
     /// He pressed a key of the line of a file he saved (`saving::Line`), by the line's number: the page names no file.
     File { id: u64, act: Act },
     /// The page draws those lines: it is told them, and the choice of place.
@@ -139,7 +161,7 @@ pub fn said(server: &str, key: &str, from: &str, message: &str) -> Option<Said> 
     match said {
         Said::Notify { ref ask, .. } if ask.as_ref().is_some_and(|ask| ask.len() > 64) => None,
         Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } | Said::Renewed | Said::File { .. } | Said::Saving | Said::Folder | Said::Ask { .. } | Said::Writing { .. } | Said::Startpc => (platform && !key.is_empty() && shown == key).then_some(said),
-        Said::Port { ref ask } | Said::Shut { ref ask } => (platform && !key.is_empty() && shown == key && ask.len() <= 64).then_some(said),
+        Said::Port { ref ask } | Said::Shut { ref ask } | Said::Browse { ref ask, .. } => (platform && !key.is_empty() && shown == key && ask.len() <= 64).then_some(said),
         Said::Reopen | Said::Password | Said::Retry => from.starts_with("about:").then_some(said),
     }
 }
@@ -288,6 +310,49 @@ mod tests {
     use super::*;
 
     const SERVER: &str = "https://galaius.example";
+
+    #[test]
+    fn a_page_hands_the_browser_another_sites_address_over_https_and_nothing_else() {
+        assert!(leaves(SERVER, "https://accounts.google.com/o/oauth2/v2/auth?scope=a%20b&state=x-y_z&redirect_uri=https%3A%2F%2Fgalaius.example%2Fcb"));
+        assert!(leaves(SERVER, "https://127.0.0.1:8443/x"));
+        assert!(leaves(SERVER, "https://[::1]/x"));
+        // Another port of the same computer is another site; a valid address may hold these three.
+        assert!(leaves(SERVER, "https://galaius.example:8443/"));
+        assert!(leaves(SERVER, "https://sign.example/auth?scope=a|b&claims=it's^2"));
+        assert!(leaves("http://127.0.0.1:8817", "https://127.0.0.1/x"));
+        for refused in [
+            "http://accounts.google.com/",
+            "https://galaius.example/plateform/",
+            "https://GALAIUS.example/v1/auth/window",
+            "https://galaius.example:443/v1/auth/window",
+            "https://galaius.example:0443/v1/auth/window",
+            "https://galaius.example:/v1/auth/window",
+            "https://galaius.example./v1/auth/window",
+            "https://Galaius.example.:443/api/auth/google/start",
+            "https://galaius.example/api/auth/google/start",
+            "mailto:someone@example.org",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "HTTPS://accounts.google.com/",
+            "https://",
+            "https:///etc/passwd",
+            "https://accounts.google.com@evil.example/",
+            "https://evil.example\\@accounts.google.com/",
+            "https://accounts.google.com/a b",
+            "https://accounts.google.com/\n",
+            "https://accounts.google.com/$(x)`id`",
+            "-https://accounts.google.com/",
+        ] {
+            assert!(!leaves(SERVER, refused), "{refused}");
+        }
+        assert!(!leaves(SERVER, &format!("https://a.example/{}", "a".repeat(8192))));
+        let page = "https://galaius.example/plateform/";
+        let says = |key: &str| format!(r#"{{"kind":"browse","url":"https://a.example/","ask":"one","key":"{key}"}}"#);
+        assert_eq!(said(SERVER, "k", page, &says("k")), Some(Said::Browse { url: "https://a.example/".into(), ask: "one".into() }));
+        assert_eq!(said(SERVER, "k", page, &says("other")), None);
+        assert_eq!(said(SERVER, "k", "https://a.example/", &says("k")), None);
+        assert_eq!(said(SERVER, "k", "about:blank", &says("k")), None);
+    }
 
     #[test]
     fn the_platform_stays_google_signs_in_through_the_browser_and_the_rest_leaves() {

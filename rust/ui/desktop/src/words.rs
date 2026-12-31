@@ -23,6 +23,8 @@ galaius_ui_core::words! {
         no_browser: "Le navigateur n’a pas répondu, ou Galaius n’est pas joignable. Vérifiez votre connexion puis réessayez.", "The browser did not answer, or Galaius cannot be reached. Check your connection, then try again.";
         refused: "Galaius a refusé cette connexion. Réessayez depuis cette fenêtre.", "Galaius refused this sign-in. Try again from this window.";
         unreadable: "Galaius a répondu d’une façon que cette version ne comprend pas. Réessayez dans un instant.", "Galaius answered in a way this version does not understand. Try again in a moment.";
+        not_opened: "Votre navigateur ne s’est pas ouvert", "Your browser did not open";
+        not_opened_words: "Appuyez de nouveau.", "Press again.";
         in_downloads: "Enregistré dans Téléchargements", "Saved in Downloads";
         in_his_folder: "Enregistré dans le dossier que vous avez choisi", "Saved in the folder you chose";
         not_saved: "Fichier non enregistré", "File not saved";
