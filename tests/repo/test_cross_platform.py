@@ -4,6 +4,7 @@ leaking a cryptic evdev/maim error. These are pure (no display, no browser, no k
 the whole ubuntu/macos/windows CI matrix and keep the promise honest."""
 
 import importlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -268,3 +269,33 @@ def test_status_desktop_line_clean_off_linux(monkeypatch, capsys):
     cli_status.status()
     out = capsys.readouterr().out
     assert "desktop" in out and "not available on this OS" in out
+
+
+#: `.githooks/windows_names.py`: a name Windows does not have is refused before the commit and the push, not by GitHub's Windows run.
+HOOK = Path(__file__).resolve().parents[2] / ".githooks/windows_names.py"
+_spec = importlib.util.spec_from_file_location("windows_names", HOOK)
+windows_names = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(windows_names)
+
+
+def test_no_module_reads_a_name_windows_does_not_have():
+    """Every exception kept is still one: an entry nothing needs any more goes."""
+    said, used = windows_names.offenders(sorted((HOOK.parents[1] / "galaius").rglob("*.py")))
+    assert said == []
+    assert set(windows_names.REACHED) - used == set()
+
+
+@pytest.mark.parametrize("source, found", [
+    ("import os\nos.open(p, os.O_RDONLY | os.O_CLOEXEC)", ["os.O_CLOEXEC"]),  # 2026-12-31: main red on Windows twice
+    ("import os as _os\ndef f():\n    return _os.getuid()", ["os.getuid"]),
+    ("from signal import SIGHUP", ["signal.SIGHUP"]),
+    ("import os\ntry:\n    os.fork()\nexcept OSError:\n    pass", ["os.fork"]),
+    ("import os\nif ready:\n    os.fork()", ["os.fork"]),
+    ("import os\ntry:\n    os.fork()\nexcept AttributeError:\n    pass", []),
+    ("import os, sys\nif sys.platform != 'win32':\n    os.fork()", []),
+    ("import os, sys\ndef f():\n    if sys.platform == 'win32':\n        return None\n    return os.getuid()", []),
+    ("import os\nmine = not hasattr(os, 'getuid') or os.getuid() == 0", []),
+    ("import os\nos.open(p, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))", []),
+])
+def test_a_name_is_refused_where_nothing_around_it_asks_the_system(source, found):
+    assert [name for _, name in windows_names.unguarded(source)] == found
