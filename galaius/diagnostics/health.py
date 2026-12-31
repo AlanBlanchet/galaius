@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
-from importlib import metadata
+from importlib import import_module, metadata
 from pathlib import Path
 
 import httpx
@@ -481,6 +481,8 @@ def look(run: Run = run_program, now: float | None = None) -> Health:
         "link": lambda: link(moment, run), "refused": lambda: refused(moment), "app": lambda: app(moment), "units": lambda: units(run), "agents": lambda: agents(moment),
         "limits": limits, "ci": lambda: ci(moment, run), "efficiency": lambda: efficiency(moment), "files": files,
     }
+    # Its parts import each other: two areas first importing it at once each wait for the other, and one fails (`_DeadlockError`).
+    import_module("galaius_core")
     pool = ThreadPoolExecutor(max_workers=len(areas), thread_name_prefix="doctor")
     futures = {name: pool.submit(check) for name, check in areas.items()}
     wait(futures.values(), timeout=LOOK_SECONDS)
