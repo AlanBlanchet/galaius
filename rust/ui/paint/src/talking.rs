@@ -422,6 +422,7 @@ impl Render for Talking {
         let (field, held) = (self.field.clone(), Rc::new(self.pictures.clone()));
         let painter = Painter {
             wide,
+            high: f32::from(window.viewport_size().height),
             dark: self.dark,
             pressed: Rc::new(move |press, _, _| talk.pressed(press)),
             goes: Rc::new(move |address, window, cx| gives.goes(address, window, cx)),

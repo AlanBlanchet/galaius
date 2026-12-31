@@ -23,6 +23,8 @@ type Pictured = Rc<dyn Fn(&Picture) -> Option<Arc<RenderImage>>>;
 pub struct Painter {
     /// As wide as a computer's.
     pub wide: bool,
+    /// How high the window is: a picture seen whole takes a share of it.
+    pub high: f32,
     pub dark: bool,
     pub pressed: Pressed,
     pub goes: Gone,
@@ -125,10 +127,10 @@ impl Painter {
             }
             Node::Picture(picture) => {
                 let style = picture.look.style(self.wide);
-                let on = |on: Div| if style.whole { on.w_full().h(relative(0.65)) } else { on.size(px(style.side.unwrap_or(156.0))) };
+                let on = |on: Div| if style.whole { on.w_full().h(px(self.high * 0.65)) } else { on.size(px(style.side.unwrap_or(156.0))) };
                 let fit = if style.whole { ObjectFit::Contain } else { ObjectFit::Cover };
                 // Its room is there before it is read: nothing under it moves when it comes.
-                on(div()).flex_none().overflow_hidden().bg(self.tint(Colour::Card)).children((self.picture)(picture).map(|read| img(read).size_full().object_fit(fit))).into_any_element()
+                on(div()).relative().flex_none().overflow_hidden().bg(self.tint(Colour::Card)).children((self.picture)(picture).map(|read| img(read).absolute().top_0().left_0().size_full().object_fit(fit))).into_any_element()
             }
             Node::Field(field) => self.dressed(div(), &field.look.style(self.wide)).child((self.field)(field)).into_any_element(),
         }
