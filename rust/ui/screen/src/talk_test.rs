@@ -260,18 +260,26 @@ fn a_message_that_did_not_leave_loses_nothing_and_leaves_once() {
 }
 
 #[test]
-fn nothing_is_sent_before_it_is_read_and_a_copy_is_the_answers_own_words() {
-    let (here, window) = (Here::default(), Window::default());
-    let talk = Talk::new(here.clone(), window.clone(), Conversation::default());
-    window.writes("early");
-    talk.pressed(&Press::Send);
-    assert_eq!(window.written(), "early");
-    talk.begins();
-    window.settles();
-    talk.pressed(&Press::Copy("c".into()));
-    talk.pressed(&Press::Send);
-    window.settles();
-    assert_eq!((window.0.copied.borrow().as_str(), here.0.lock().unwrap().taken.len()), ("three", 1));
+fn what_he_presses_before_it_is_read_is_done_once_it_is_unless_he_goes_on_writing() {
+    let early = |press: Press, goes_on: bool| {
+        let (here, window) = (Here::default(), Window::default());
+        let talk = Talk::new(here.clone(), window.clone(), Conversation::default());
+        window.writes("early");
+        talk.pressed(&press);
+        assert_eq!((window.written().as_str(), here.0.lock().unwrap().taken.len()), ("early", 0));
+        if goes_on {
+            window.writes("early and");
+            talk.typed();
+        }
+        talk.begins();
+        window.settles();
+        let taken = here.0.lock().unwrap().taken.len();
+        let copied = window.0.copied.borrow().clone();
+        (window.written(), taken, copied)
+    };
+    assert_eq!(early(Press::Send, false), (String::new(), 1, String::new()));
+    assert_eq!(early(Press::Send, true), ("early and".into(), 0, String::new()));
+    assert_eq!(early(Press::Copy("c".into()), false), ("early".into(), 0, "three".into()));
 }
 
 #[test]

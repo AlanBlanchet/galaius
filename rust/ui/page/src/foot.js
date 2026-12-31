@@ -11,6 +11,16 @@
     field.addEventListener("input", grow);
     field.addEventListener("written", grow);
   }
+  // What he presses before the program listens is pressed again once it does: the last press, or his message to send.
+  let early = null;
+  const presses = ({ target }) => { early = target.closest?.("[data-p]") ?? early; };
+  const enters = (event) => {
+    if (event.target !== field || event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    early = screen.querySelector('[data-p^="send"]');
+  };
+  screen.addEventListener("click", presses);
+  screen.addEventListener("keydown", enters);
   const pause = (time) => new Promise((done) => setTimeout(done, time));
   // He pressed something that leaves this page: its own reads stop then, and nothing is wrong with it.
   let leaving = 0;
@@ -47,6 +57,9 @@
       const code = await import(script);
       await code.default({ module_or_path: program });
       performance.mark("ready");
+      screen.removeEventListener("click", presses);
+      screen.removeEventListener("keydown", enters);
+      early?.click();
       sessionStorage.removeItem(`galaius-lost ${version}`);
       sessionStorage.removeItem(`galaius-again ${location.pathname}`);
     } catch (why) {

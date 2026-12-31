@@ -57,6 +57,8 @@ struct Held<P, H> {
     client: RefCell<Option<Client<P>>>,
     /// Where its stream is read and written to, once its first page answered; then the byte its older lines are asked from.
     channel: RefCell<Option<Channel>>,
+    /// What he pressed before the conversation was read: done once it is.
+    early: RefCell<Option<Press>>,
     before: Cell<Option<i64>>,
     reading: Cell<bool>,
     /// When its record was last asked.
@@ -76,7 +78,7 @@ impl<P: Platform, H: Place> Talk<P, H> {
         let (workspace, run) = (shown.facts.workspace.clone(), shown.facts.run.clone());
         Self(Rc::new(Held {
             place, platform, workspace, run,
-            shown: RefCell::new(shown), client: RefCell::default(), channel: RefCell::default(), before: Cell::default(), reading: Cell::default(), known: Cell::default(),
+            shown: RefCell::new(shown), client: RefCell::default(), channel: RefCell::default(), early: RefCell::default(), before: Cell::default(), reading: Cell::default(), known: Cell::default(),
         }))
     }
 
@@ -133,6 +135,10 @@ impl<P: Platform, H: Place> Talk<P, H> {
         }
         if !failed {
             self.knows();
+        }
+        let early = held.channel.borrow().is_some().then(|| held.early.take()).flatten();
+        if let Some(press) = early {
+            self.pressed(&press);
         }
     }
 
@@ -267,12 +273,18 @@ impl<P: Platform, H: Place> Talk<P, H> {
 
     /// The words in the box changed: they are kept until they are sent.
     pub fn typed(&self) {
+        // He goes on writing: what he pressed too early does not leave half of it.
+        self.0.early.take();
         let words = self.0.place.written();
         self.0.place.keeps(&self.draft(), Some(&words).filter(|words| !words.is_empty()).map(String::as_str));
     }
 
     pub fn pressed(&self, press: &Press) {
         let held = &self.0;
+        if held.channel.borrow().is_none() && matches!(press, Press::Send | Press::Work(_) | Press::Copy(_)) {
+            held.early.replace(Some(press.clone()));
+            return;
+        }
         match press {
             Press::Older => self.older(true),
             Press::Copy(key) => {
@@ -285,10 +297,6 @@ impl<P: Platform, H: Place> Talk<P, H> {
                 mine.into_iter().for_each(|mine| self.leaves(mine));
             }
             Press::Send => {
-                // Not read yet: his words stay in the box.
-                if held.channel.borrow().is_none() {
-                    return;
-                }
                 let mine = held.shown.borrow_mut().sends(&held.place.written(), random(16), held.place.now());
                 let Some(mine) = mine else { return };
                 held.place.writes("");
