@@ -29,6 +29,23 @@ _NEVER: tuple[tuple[Literal["a path", "an id", "code"], re.Pattern[str]], ...] =
 )
 
 
+#: English words a title of a few words opens on. `spoken` reads a sentence by its small words: « Fix login » holds none, and passed for
+#: any language. None of them is a French word.
+_OPENS_ENGLISH = frozenset("add allow answer ask blocked broken build check clean close count cut delete draft draw drop explain failed fetch find fix follow "
+                           "get give handle hide improve keep launch learn list look make measure merge missing move name old pick polish prepare price prove "
+                           "publish push put read rebuild remove rename repair replace research restore review rewrite run save scrub send ship show slow "
+                           "speed split start study sync take tell track try turn update upgrade verify wait watch write wrong".split())
+
+
+def language_of(title: str) -> Literal["fr", "en"] | None:
+    """The language `title` is written in (`spoken`), one of a few words read by the word it opens on; None when it does not tell. One word
+    of it with a French accent and it is not English."""
+    if (told := spoken(title)) is not None:
+        return told
+    first = re.match(r"\W*([a-z]+)\b", title, re.IGNORECASE)
+    return "en" if first is not None and first[1].lower() in _OPENS_ENGLISH and not re.search(r"[à-ÿ]", title, re.IGNORECASE) else None
+
+
 class CallTitle(BaseModel):
     """The title one call to a run carried, as its record keeps it."""
 
@@ -50,7 +67,7 @@ def refusal(title: str, language: Locale | None) -> str | None:
     for what, found in _NEVER:
         if (carried := found.search(title)) is not None:
             return f"{quoted} carries {what} ({carried.group()}): say what the work is in plain words, the person reading it knows no file, run or function"
-    if language is not None and (told := spoken(title)) is not None and told != language:
+    if language is not None and (told := language_of(title)) is not None and told != language:
         return f"{quoted} reads as {NAMES[Locale(told)]}: the person's app is in {NAMES[language]} (your card's « App language »), write it in {NAMES[language]}"
     return None
 

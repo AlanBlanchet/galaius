@@ -37,6 +37,10 @@ def app(monkeypatch, tmp_path):
     (Locale.EN, "Corriger la page de connexion", "reads as French: the person's app is in English"),
     (Locale.EN, "Fix the login page", None),
     (None, "Fix the login page", None),                                   # the app's language not known here: none is asked
+    # A few English words holding none of the small ones a sentence has: they passed for any language.
+    *((Locale.FR, title, "reads as English: the person's app is in French") for title in ("Fix login", "Review pricing page", "Missing titles", "Slow reads", "Add tests")),
+    *((Locale.FR, title, None) for title in ("Relire facture", "Audit Drive", "Build cassé sur Windows", "Report du paiement", "New York : hôtels", "Test paiement", "Page contact")),
+    (Locale.EN, "Fix login", None),
     (Locale.FR, "Galaius", None),                                         # a name tells no language
     (Locale.FR, "Les quatre images de sa carte ouvertes", "has 7 words: 6 at most"),
     (Locale.FR, "Les images de sa carte — ouvertes", None),               # a dash is no word
