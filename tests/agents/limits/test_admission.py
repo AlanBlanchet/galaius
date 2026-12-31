@@ -149,6 +149,17 @@ def test_the_memory_hold_names_the_largest_tenant_no_agent_run_holds(tmp_path):
     assert "(dont critic-venue.service : 3.1 Go, hors agents)" in hold.line()
 
 
+def test_the_hold_of_a_short_pc_names_the_programs_outside_the_agents_that_take_it(tmp_path):
+    """A test one agent runs beside the agents' slice held all the others back, and the line named nobody (2026-12-31)."""
+    manager = "user@1000.service"
+    for name, used in ((f"{manager}/galaius.slice/galaius-agents.slice", 6.0), (f"{manager}/app.slice/galaius-job-game.service", 10.4),
+                       (f"{manager}/app.slice/browser.scope", 1.5), (f"{manager}/app.slice/editor.scope", 0.9)):
+        _cgroup(tmp_path, used, name=name)
+    hold = SoftMemory(soft_percent=85, release_percent=80, cgroup=tmp_path / manager / "galaius.slice/galaius-agents.slice",
+                      pc_min_percent=15, pc_release_percent=20, meminfo=_meminfo(tmp_path, 3.0)).hold()
+    assert "Go libres (hors agents, galaius-job-game.service : 10.4 Go, browser.scope : 1.5 Go), reprise" in hold.line()
+
+
 def test_a_spawn_every_login_of_which_is_paused_waits_and_starts_once_one_lifts(clock, monkeypatch):
     monkeypatch.setattr(SpawnLine, "_hold", lambda self, run_id, spawn, asker: None)
     reset = NOW + 1800

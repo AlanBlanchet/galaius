@@ -319,10 +319,12 @@ def agents(now: float, folder: Path | None = None, limit: int | None = None) -> 
     waiting = [entry for entry in entries if entry.get("state") == "waiting"]
     check.facts["waiting"] = len(waiting)
     if waiting:
-        oldest = now - min(float(entry.get("asked_at") or now) for entry in waiting)
+        first = min(waiting, key=lambda entry: float(entry.get("asked_at") or now))
+        oldest = now - float(first.get("asked_at") or now)
         check.facts["oldest_wait"] = span(oldest)
         if oldest > PLACE_WAIT:
-            check.findings.append(f"{len(waiting)} spawn{'s' if len(waiting) > 1 else ''} waiting for an agent place, the oldest for {span(oldest)} ({places} places)")
+            check.findings.append(f"{len(waiting)} spawn{'s' if len(waiting) > 1 else ''} waiting for an agent place, the oldest for {span(oldest)} ({places} places)"
+                                  + (f": {clip(str(first['said']))}" if first.get("said") else ""))
     for entry in entries:
         if entry.get("state") == "failed":
             check.findings.append(f"spawn {str(entry.get('run_id', '?'))[:8]} will not start: {clip(str(entry.get('said') or 'no reason kept'))}")
