@@ -1364,7 +1364,11 @@ class RunFiles:
     def weigh() -> int:
         """The bytes of every file kept for a run on this computer."""
         total = 0
-        with os.scandir(agents_dir()) as entries:
+        try:
+            entries = os.scandir(agents_dir())
+        except FileNotFoundError:   # no agent ran on this computer yet
+            return 0
+        with entries:
             for entry in entries:
                 if entry.name.endswith(".kept") and ".file." in entry.name:
                     try:
