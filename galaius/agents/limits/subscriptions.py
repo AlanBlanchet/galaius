@@ -26,6 +26,7 @@ from galaius.account.holdings import AccountHoldings
 from galaius.agents.limits import held, quota
 from galaius.agents.providers import MODEL_API_KEY, PROVIDERS, AgentProvider
 from galaius.host.atomic_file import replace_held_open
+from galaius.host.file_stamp import StampedReads
 from galaius.isolation.fence import SECRET_SUFFIXES
 from galaius.host.paths import UserPaths
 
@@ -34,6 +35,8 @@ logger = logging.getLogger(__name__)
 #: Each subscription folder here whose state does not read, by name, with why (`Subscription.all`): said once per change,
 #: never at each look (2026-11-03: one folder never signed in on this PC, 9,151 lines in 3 h).
 _UNREADABLE: dict[str, str] = {}
+#: The token values last read of each subscription folder (`Subscription.credentials_in`), while its files stand.
+_CREDENTIALS_READ: StampedReads[tuple[str, ...]] = StampedReads(most=256)
 
 
 class SubscriptionRefused(Refused[SubscriptionRefusals]):
@@ -534,16 +537,20 @@ class Subscription(BaseModel):
 
     @classmethod
     def credentials_in(cls, folder: Path) -> tuple[str, ...]:
-        """The token values a CLI keeps in `folder` now, read again at each call (a refresh changes
+        """The token values a CLI keeps in `folder` now, read again once one of its files moved (a refresh changes
         them), and its held login: what a run's output never shows."""
-        values = [token for provider in PROVIDERS.values() if (form := provider.held) is not None and form.variable is not None
-                  and (token := held.credential_in(folder, form)) is not None]
-        for name in cls.CREDENTIALS:
-            try:
-                values += cls._strings(json.loads((folder / name).read_text(encoding="utf-8")))
-            except (OSError, ValueError):
-                continue
-        return tuple(value for value in dict.fromkeys(values) if len(value) >= cls.SECRET_LENGTH)
+        forms = [form for provider in PROVIDERS.values() if (form := provider.held) is not None and form.variable is not None]
+        files = (*(held.path(folder, form) for form in forms), *(folder / name for name in cls.CREDENTIALS))
+
+        def read() -> tuple[str, ...]:
+            values = [token for form in forms if (token := held.credential_in(folder, form)) is not None]
+            for file in files[len(forms):]:
+                try:
+                    values += cls._strings(json.loads(file.read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    continue
+            return tuple(value for value in dict.fromkeys(values) if len(value) >= cls.SECRET_LENGTH)
+        return _CREDENTIALS_READ.get(folder, tuple(dict.fromkeys(files)), read)
 
     def remove(self) -> None:
         """Its folder removed, its program's session folders (`FencedCli.sessions`) first moved to a kept folder of their

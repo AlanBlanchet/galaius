@@ -63,7 +63,7 @@ from galaius.host import person_desktop, person_session
 from galaius.config.place_rules import PLACE_RULES
 from galaius.host.paths import UserPaths
 from galaius.host.file_lock import LockTimeout, SoleHolder, exclusive
-from galaius.host.file_stamp import FileStamp
+from galaius.host.file_stamp import FileStamp, StampedReads
 from galaius.host.folder_changes import FolderChanges
 from galaius.host.pinned_directory import DescriptorDirectory, PinnedDirectory
 from galaius.host.private_files import PRIVATE_FILES
@@ -2165,6 +2165,29 @@ REST_SECONDS = 5.0
 _UNANSWERED: dict[str, str] = {}
 
 
+def _works_at_its_end(run: AgentRun) -> bool:
+    """Whether the end of `run`'s raw stream (`_SCAN_CHUNK` bytes) says by itself that it gave no answer since: its newest event about its
+    own work is no ending (`StreamDigest.answered` is then None, whatever stands before). False: that end does not say, the whole stream
+    does. Each step longer than `REST_SECONDS` with a message waiting had a dispatcher parse the whole transcript for this one
+    word: 15 s of CPU at 414,000 lines (2026-12-31)."""
+    provider, stream = PROVIDERS.get(run.provider), _raw_stream(run.run_id)
+    if provider is None or stream is None:
+        return False
+    with stream:
+        start = max(0, os.fstat(stream.fileno()).st_size - _SCAN_CHUNK)
+        stream.seek(start)
+        lines = stream.read().split(b"\n")
+    for line in reversed(lines[1:] if start else lines):   # the first is cut, unless the stream begins there
+        try:
+            said = provider.events(line.decode(errors="replace").removesuffix("\r"), UsageLedger())
+        except (KeyError, TypeError, ValueError):
+            continue
+        for event in reversed(said):
+            if its_work(event, run.run_id) and not received(event, run.run_id):
+                return event.kind != "done"
+    return False
+
+
 def resting(run: AgentRun, *, now: float | None = None) -> bool:
     """`run`'s turn gave its answer and its stream has not moved since (`REST_SECONDS`), yet its process lives on: it
     holds only what that turn left running behind it (a background command it waits on) and reads nothing sent to it
@@ -2185,7 +2208,7 @@ def resting(run: AgentRun, *, now: float | None = None) -> bool:
     # The answer is this process's own: past where its turn began, no turn claimed after it (`_cuts_nothing`). A turn
     # still starting up stands as still on the answer of the one before it.
     from galaius.agents import agent_queue
-    answered = _digest(run).answered
+    answered = None if _works_at_its_end(run) else _digest(run).answered
     if answered is None or answered < (run.turn_from or 0) or not _cuts_nothing(answered, agent_queue.items_seen(run.run_id)):
         _UNANSWERED[run.run_id] = source
         return False
@@ -2907,8 +2930,9 @@ def record_pending_policy(
 
 
 def get_run(run_id: str) -> AgentRun | None:
-    """Read one canonical run record without deriving the whole registry."""
-    return _read_record(run_id)
+    """Read one canonical run record without deriving the whole registry: the caller's own copy, its file read again only once it moved."""
+    run = _whole_record(run_id)
+    return None if run is None else run.model_copy()
 
 
 def append_event(run_id: str, event: AgentEvent) -> None:
@@ -3639,6 +3663,11 @@ class StreamMirror:
         self.written: list[AgentEvent] = []
         self.written_stamp: FileStamp | None = None
         self.gauge = ContextGauge()  # what its whole lines' events fold to (`StreamDigest.context`)
+        self.session_id: str | None = None  # the first its whole lines name, and the last turn they do
+        self.turn_id: str | None = None
+        #: Where the last merge stands, for the next lines to be marked from there alone (`refresh`): the marking after `parsed`, and the
+        #: messages (their file's stamp) and hand-overs it was made with. None: the next merge is made whole.
+        self.reached: tuple[WakeReply, FileStamp | None, dict[str, int | None]] | None = None
 
     def _appended(self) -> tuple[bytes, bool] | None:
         """The raw bytes past `offset`, whole lines of about `PIECE` when more follow them (said second), else to the end; None when the
@@ -3663,6 +3692,8 @@ class StreamMirror:
         fresh = self._parse(text, self.lines, provider, self.ledger, kept)
         for event in fresh:
             self.gauge = self.gauge.model_copy(update=event.gauge_onto(self.gauge))
+        self.session_id = self.session_id or next((event.session_id for event in fresh if event.session_id), None)
+        self.turn_id = next((event.turn_id for event in reversed(fresh) if event.turn_id), self.turn_id)
         self.parsed += fresh
         self.offset += len(complete)
         self.lines += len(stream_lines(text))
@@ -3680,6 +3711,8 @@ class StreamMirror:
         return out
 
     def refresh(self) -> None:
+        reached, self.reached = self.reached, None   # put back once this look wrote what it read: one that raised is made up whole
+        known = len(self.parsed)
         stored = _read_record(self.run_id)
         provider = PROVIDERS.get(stored.provider) if stored else None
         kept_session = KeptSession(stored)
@@ -3697,11 +3730,12 @@ class StreamMirror:
         cut = data.rfind(b"\n") + 1
         self._keep(data[:cut], provider, kept_session)
         tail = data[cut:].decode(errors="replace")
+        fresh = self.parsed[known:]
         # A last line still being written counts as `read_events` counts it, parsed on a copy of the ledger.
-        parsed = self.parsed + self._parse(tail, self.lines, provider, self.ledger.model_copy(deep=True), kept_session) if tail else self.parsed
+        begun = self._parse(tail, self.lines, provider, self.ledger.model_copy(deep=True), kept_session) if tail else []
         if stored is not None:
-            session_id = _session_said(stored, next((event.session_id for event in parsed if event.session_id), None))
-            turn_id = next((event.turn_id for event in reversed(parsed) if event.turn_id), None)
+            session_id = _session_said(stored, self.session_id or next((event.session_id for event in begun if event.session_id), None))
+            turn_id = next((event.turn_id for event in reversed(begun) if event.turn_id), self.turn_id)
             # Its gauge on the record as it fills, not only once a read derives it (a run list reads records alone).
             updates = {field: value for field, value in self.gauge.model_dump().items() if getattr(stored, field) != value}
             if session_id and stored.provider_session_id != session_id:
@@ -3711,8 +3745,18 @@ class StreamMirror:
             updates |= _thinking_update(stored, self.ledger.thinking, urgent=bool(updates))
             if updates:
                 _update_fields(self.run_id, updates)
-        merged = list(WakeReply.marked(self.run_id, _interleave(parsed, read_messages(self.run_id), self.lines + len(stream_lines(tail))),
-                                       _handed(self.run_id)))
+        moved, handed = FileStamp.at(messages_path(self.run_id)), _handed(self.run_id)
+        if reached is not None and not begun and reached[1:] == (moved, handed):
+            # Nothing moved but the stream: what is written stands, and its new lines follow. Merged whole for each, a long conversation
+            # had its whole history marked and compared again at every line it wrote (2026-12-31).
+            follow = [given for event in fresh for given in reached[0].mark(event)]
+            if not self._append(follow):
+                self.written_stamp = _mirror_normalised(self.run_id, [*self.written, *follow])
+            self.written += follow
+            self.reached = reached
+            return
+        messages, wake = read_messages(self.run_id), WakeReply(self.run_id, handed)
+        merged = [given for event in _interleave(self.parsed + begun, messages, self.lines + len(stream_lines(tail))) for given in wake.mark(event)]
         kept = self.written
         if len(merged) >= len(kept) and all(new is old or new.model_copy(update={"at": old.at}) == old for new, old in zip(merged, kept)) \
                 and self._append(merged[len(kept):]):
@@ -3721,6 +3765,10 @@ class StreamMirror:
         else:
             self.written_stamp = _mirror_normalised(self.run_id, merged)
         self.written = merged
+        # A message placed past the last line stands after it only until the next one is written.
+        last = self.parsed[-1].raw_index if self.parsed and not begun else None
+        if last is not None and all(message.raw_index is not None and message.raw_index <= last for message in messages):
+            self.reached = wake, moved, handed
 
     def _append(self, fresh: list[AgentEvent]) -> bool:
         """Append `fresh` to the mirror when it is still the file this object last wrote — checked and
@@ -4771,6 +4819,7 @@ class KeptRun(AgentRun):
                                                     "session_id", "parent_run_id", "root_run_id", "login", "last"})
     #: What each other field reads as when a run does not hold it; the ones made anew at each read apart.
     _DEFAULTS: ClassVar[dict[str, object]] = {name: field.default for name, field in AgentRun.model_fields.items() if field.default_factory is None}
+    _MADE: ClassVar[dict[str, Callable[[], object]]] = {name: field.default_factory for name, field in AgentRun.model_fields.items() if field.default_factory is not None}
 
     @classmethod
     def of(cls, run: AgentRun) -> AgentRun:
@@ -4779,13 +4828,18 @@ class KeptRun(AgentRun):
             return run
         held, left = {}, []
         for name, value in run.__dict__.items():
-            if value == (cls._DEFAULTS[name] if name in cls._DEFAULTS else AgentRun.model_fields[name].get_default(call_default_factory=True)):
+            if value == cls._default(name):
                 continue
             if name in cls.ON_DISK and not (name == "stream_digest" and value.ending == "error"):   # what cut it is asked of every run (`cut_cause`)
                 left.append(name)
             else:
                 held[name] = sys.intern(value) if type(value) is str and name in cls.REPEATED else value
         return cls.holding(held, tuple(left))
+
+    @classmethod
+    def _default(cls, name: str) -> object:
+        """What field `name` reads as when a run does not hold it."""
+        return cls._DEFAULTS[name] if name in cls._DEFAULTS else cls._MADE[name]()
 
     @classmethod
     def holding(cls, held: dict[str, Any], left: tuple[str, ...], stands: tuple[str, dict[str, Any]] | None = None) -> Self:
@@ -4800,11 +4854,11 @@ class KeptRun(AgentRun):
         object.__setattr__(self, "stands", (source, beside))
 
     def __getattr__(self, name: str) -> object:
-        if name not in AgentRun.model_fields:
+        if name not in self._DEFAULTS and name not in self._MADE:
             return super().__getattr__(name)
         if name in self.left:
-            return getattr(self.whole(), name)
-        return self._DEFAULTS[name] if name in self._DEFAULTS else AgentRun.model_fields[name].get_default(call_default_factory=True)
+            return self._default(name) if (stored := _whole_record(self.run_id)) is None else getattr(stored, name)
+        return self._default(name)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise TypeError(f"run {self.run_id}: a listed run is read only; change its record")
@@ -4812,9 +4866,9 @@ class KeptRun(AgentRun):
     def whole(self) -> AgentRun:
         """Every field, its long ones from its record as it is now (at their default once the record is gone)."""
         stored = _whole_record(self.run_id)
-        return AgentRun.model_construct(**{
-            **{name: getattr(stored, name) for name in self.left if stored is not None},
-            **self.__dict__})
+        held = {**{name: getattr(stored, name) for name in self.left if stored is not None}, **self.__dict__}
+        # Every field given, as each default asked of `model_construct` reads its factory's signature: 3 ms a run (2026-12-31).
+        return AgentRun.model_construct(_fields_set=set(held), **{**self._DEFAULTS, **{name: made() for name, made in self._MADE.items() if name not in held}, **held})
 
     def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> AgentRun:
         if deep or update is None or self.ON_DISK & update.keys():
@@ -4828,6 +4882,10 @@ class KeptRun(AgentRun):
         return self.whole().model_dump_json(**options)
 
     def __eq__(self, other: object) -> bool:
+        if isinstance(other, KeptRun) and self.run_id == other.run_id and self.left == other.left:   # what each left on disk is one record's
+            mine, its = self.__dict__, other.__dict__
+            return mine == its or all((mine[name] if name in mine else self._default(name)) == (its[name] if name in its else self._default(name))
+                                      for name in mine.keys() | its.keys())
         return self is other or (isinstance(other, AgentRun) and self.whole() == (other.whole() if isinstance(other, KeptRun) else other))
 
     def __iter__(self) -> Iterator[tuple[str, Any]]:
@@ -4900,15 +4958,16 @@ class KeptRuns:
                     older.unlink()
 
 
-@functools.lru_cache(maxsize=256)
-def _whole_record_at(run_id: str, _stamp: FileStamp) -> AgentRun | None:
-    return _read_record(run_id)
+_WHOLE_RECORDS: StampedReads[AgentRun | None] = StampedReads(most=256)
 
 
 def _whole_record(run_id: str) -> AgentRun | None:
-    """`run_id`'s record, the ones asked last kept while their file stands: a list shown again reads nothing."""
-    stamp = FileStamp.at(_record_path(run_id))
-    return None if stamp is None else _whole_record_at(run_id, stamp)
+    """`run_id`'s record, read only, the ones asked last kept while their file stands: a list shown again reads nothing."""
+    try:
+        record = _record_path(run_id)
+    except ValueError:   # not a run id: no record
+        return None
+    return _WHOLE_RECORDS.get(record, (record,), lambda: _read_record(run_id))
 
 
 #: A record cache nobody read for this long is dropped (`_trim_idle_record_cache`).

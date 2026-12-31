@@ -536,6 +536,19 @@ def process_parent(pid: int) -> int | None:
     return parent if parent > 1 else None
 
 
+def _proc(name: str) -> str:
+    """`/proc/<name>` as it reads now: by its descriptor alone, as every look at the runs at work asks hundreds of them and a path object
+    and a text file around each cost four times the read (2026-12-31)."""
+    descriptor = os.open(f"/proc/{name}", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        said = b""
+        while chunk := os.read(descriptor, 65536):
+            said += chunk
+    finally:
+        os.close(descriptor)
+    return said.decode(errors="replace")
+
+
 def process_program(pid: int) -> str | None:
     """The program process `pid` runs, by its short name (`claude`; Windows: without `.exe`); None when it is gone.
     Linux: `/proc/<pid>/comm`; macOS: libproc's BSD info; Windows: a Toolhelp snapshot."""
@@ -547,7 +560,7 @@ def process_program(pid: int) -> str | None:
         filled = _libproc().proc_pidinfo(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info))  # PROC_PIDTBSDINFO
         return info.comm.decode(errors="replace") if filled == ctypes.sizeof(info) else None
     try:
-        return Path(f"/proc/{pid}/comm").read_text().strip()
+        return _proc(f"{pid}/comm").strip()
     except OSError:
         return None
 
@@ -580,8 +593,8 @@ def _children(pid: int) -> list[int]:
     """The direct children of `pid` (Linux: `/proc/<pid>/task/*/children`); empty when it has none or cannot be read."""
     found: list[int] = []
     try:
-        for task in Path(f"/proc/{pid}/task").iterdir():
-            found.extend(int(child) for child in (task / "children").read_text().split())
+        for task in os.listdir(f"/proc/{pid}/task"):
+            found.extend(int(child) for child in _proc(f"{pid}/task/{task}/children").split())
     except (OSError, ValueError):
         pass
     return found
@@ -832,7 +845,7 @@ def process_unit(pid: int) -> str | None:
 def _stat_fields(pid: int) -> list[str] | None:
     """`/proc/<pid>/stat` from field 3 (`state`) on, or None when it cannot be read."""
     try:
-        stat_line = Path(f"/proc/{pid}/stat").read_text()
+        stat_line = _proc(f"{pid}/stat")
     except OSError:
         return None
     # `comm` (field 2) may hold spaces and parentheses: fields restart after its last ')'.

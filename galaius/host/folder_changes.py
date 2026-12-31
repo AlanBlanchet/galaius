@@ -70,6 +70,7 @@ class FolderChanges:
         if not self.usable:
             return None
         changed: set[Path] = set()
+        plain: set[tuple[int, bytes]] = set()   # a file written tells an event per write: its path is made once
         while True:
             try:
                 events = os.read(self._descriptor, 65536)
@@ -85,6 +86,8 @@ class FolderChanges:
                 offset += _EVENT.size + length
                 if mask & _OVERFLOW:
                     self._lost = True
+                    continue
+                if (number, name) in plain and not mask & (_ISDIR | _IGNORED | _DELETE_SELF | _MOVE_SELF):
                     continue
                 folder = self._folders.get(number)
                 if folder is None:
@@ -107,6 +110,7 @@ class FolderChanges:
                     self._add(path)
                     self._lost = True
                 changed.add(path)
+                plain.add((number, name))
         if self._lost:
             self._lost = False
             return None

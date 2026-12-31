@@ -177,6 +177,29 @@ def test_a_listed_run_answers_every_field_as_its_record(monkeypatch, from_file):
         listed["long"].name = "changed"
 
 
+def test_two_listed_copies_of_a_run_are_compared_without_reading_its_record(monkeypatch):
+    """The list the web asks for every few seconds compares each ended run it shows to the one it showed: each side was built whole
+    again, 3 ms a run (2026-12-31). They compare as the whole runs do."""
+    _ended_run("r1", task="a long task", last="done")
+    kept = reg.KeptRun.of(reg.get_run("r1"))
+    alike, other = kept.model_copy(update={"status": "done"}), kept.model_copy(update={"last": "else"})
+    assert isinstance(kept, reg.KeptRun) and kept.whole() == alike.whole() and kept.whole() != other.whole()
+    monkeypatch.setattr(reg.KeptRun, "whole", lambda self: pytest.fail("read whole"))
+    assert kept == alike and kept != other
+
+
+def test_a_run_read_again_is_its_reader_s_own_copy_and_its_record_s_every_change(monkeypatch):
+    _ended_run("r1", last="one")
+    first, reads, read = reg.get_run("r1"), [], reg._read_record
+    monkeypatch.setattr(reg, "_read_record", lambda run_id: reads.append(run_id) or read(run_id))
+    first.last = "changed by its reader"
+    assert reg.get_run("r1").last == "one" and reads == []
+    _ended_run("r1", last="two")
+    reads.clear()
+    assert reg.get_run("r1").last == "two" and reads == ["r1"]
+    assert reg.get_run("") is None and reg.get_run("gone") is None
+
+
 def test_a_kept_run_is_taken_only_for_the_record_it_was_read_from(monkeypatch):
     monkeypatch.setattr(reg.KeptRuns, "WORTH", 1)
     _ended_run("a")
@@ -1426,6 +1449,46 @@ def test_a_quiet_wake_reply_is_marked_in_every_mirror_and_says_nothing(provider,
     assert any(event.kind == "text" for event in said)
     assert all(event.summary(viewer="lead") != reply.strip() for event in said) is quiet  # never the record's last line
     assert (reply.strip() in closing_parts(events)) is not quiet
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_new_lines_alone_are_merged_and_the_mirror_still_equals_a_whole_read(provider, monkeypatch):
+    """Whatever moves between two looks (lines, a half line, a message, a queued one handed over late, a quiet wake, nothing), the live
+    mirror reads as `read_events`; and while only the stream moves, the lines already merged are not merged again: whole at every line,
+    a 40,000-line conversation cost its writer 0.1 to 0.2 s each time (2026-12-31)."""
+    from galaius.agents import agent_queue
+
+    for run_id in ("lead", "child"):
+        register_run(run_id=run_id, name=run_id, provider=provider, task="t")
+    mirror, whole = reg.StreamMirror("lead"), []
+    merge = reg._interleave
+    raw = lambda text: reg.raw_events_path("lead").open("a").write(text)
+    turn = lambda text: "".join(json.dumps(line) + "\n" for line in _TURN[provider](text))
+    report = lambda: reg.record_message_event(from_run="child", to_run="lead", text="report", relation=Relation.REPORT)
+    queue = lambda: agent_queue.enqueue("lead", message_id=report(), sender="child")
+
+    def hand_over():
+        [item] = agent_queue.items_seen("lead")
+        now = item.model_copy(update={"raw_index": len(reg.raw_events_path("lead").read_text().splitlines())})
+        monkeypatch.setattr(agent_queue, "items_seen", lambda run_id: [now])
+
+    half = turn("Half written.")
+    #: (what happens before the look, whether the look may merge the whole again)
+    steps = [
+        (lambda: raw(turn("First.")), True), (lambda: raw(turn("Second.")), False), (lambda: raw(turn(NO_REPLY)), False),
+        (report, True), (lambda: raw(turn(NO_REPLY)), True), (lambda: raw(turn("After the report.")), False),
+        (lambda: raw(half[:-30]), True), (lambda: raw(half[-30:]), True), (lambda: raw(turn("Whole again.")), False),
+        (queue, True), (lambda: raw(turn("x")), True),
+        (hand_over, True), (lambda: raw(turn(NO_REPLY)), False), (lambda: None, False), (lambda: raw(turn("Last.")), False),
+    ]
+    for step, (happens, may_merge) in enumerate(steps):
+        happens()
+        monkeypatch.setattr(reg, "_interleave", lambda *given: whole.append(step) or merge(*given))
+        mirror.refresh()
+        monkeypatch.setattr(reg, "_interleave", merge)
+        read = [{**json.loads(event.model_dump_json()), "at": None} for event in reg.read_events("lead")]
+        assert [{**event, "at": None} for event in _mirrored_events("lead")] == read, f"step {step}"
+        assert may_merge is not False or step not in whole, f"step {step} merged the whole again"
 
 
 _NOTIFICATION = ('<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n'

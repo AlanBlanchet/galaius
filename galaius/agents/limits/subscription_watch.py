@@ -235,7 +235,7 @@ class SubscriptionWatch(BaseModel):
         for run in running:
             provider = PROVIDERS[run.provider]
             files = (reg.raw_events_path(run.run_id), *filter(None, (self._session_record(run),)))
-            lines = [line for path in files for line in self._appended(path, run.usage_from.get(str(path), 0))]
+            lines = [line for path in files for line in self._usage_lines(path, run.usage_from.get(str(path), 0))]
             reg.subscription_heard(run, [event for line in lines if (event := provider.parse(line)) is not None])
             if (pools := self._pools_in(provider, lines)):
                 try:
@@ -246,7 +246,7 @@ class SubscriptionWatch(BaseModel):
         for run in own:  # a run on this PC's own login: the same lines say that login's windows, with no subscription to keep them in
             provider = PROVIDERS[run.provider]
             path = reg.raw_events_path(run.run_id)
-            lines = [line for line in self._appended(path, 0) if "rate_limit" in line]
+            lines = self._usage_lines(path, 0)
             events = [event for line in lines if (event := provider.parse(line)) is not None]
             if windows := tuple(window for event in events for window in event.windows):
                 self.login_heard(run.provider, windows)
@@ -320,6 +320,11 @@ class SubscriptionWatch(BaseModel):
                 return None
             self._records[run.run_id] = found
         return self._records[run.run_id]
+
+    def _usage_lines(self, path: Path, start: int) -> list[str]:
+        """Those `path` gained (`_appended`) that can say a usage: every CLI's name for one opens with `rate_limit`, and the rest of a
+        stream, a line per word the model writes, is never parsed here."""
+        return [line for line in self._appended(path, start) if "rate_limit" in line]
 
     def _appended(self, path: Path, start: int) -> list[str]:
         """The complete lines `path` gained since the last read (first read: from byte `start`, where the run's current
