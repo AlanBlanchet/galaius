@@ -100,3 +100,12 @@ def test_the_sleeper_ends_with_the_test_process_that_started_it():
             return
         assert time.monotonic() < deadline, f"sleeper {sleeper} still runs after the test process that started it ended"
         time.sleep(0.1)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+@pytest.mark.parametrize("missing", ["O_CLOEXEC", "O_NOFOLLOW", "O_DIRECTORY"])
+def test_a_look_at_a_program_names_no_flag_windows_lacks(monkeypatch, missing: str) -> None:
+    """Windows' `os` has none of these: a look that named one raised where it says « no such program » (2026-12-31, every Windows suite)."""
+    monkeypatch.delattr(os, missing, raising=False)
+    assert processes.process_program(os.getpid()) is not None
+    assert processes._stat_fields(os.getpid()) is not None and processes._children(os.getpid()) is not None
