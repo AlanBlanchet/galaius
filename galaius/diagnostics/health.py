@@ -424,6 +424,16 @@ def limits() -> Check:
 # --- CI --------------------------------------------------------------------------------------------------------------
 
 
+def files() -> Check:
+    """What the files runs made weigh here (`registry.RunFiles`): past their ceiling, a picture found in a run's work is no longer kept."""
+    from galaius.agents.registry import RunFiles   # noqa: PLC0415 — the look imports what each area needs, when it looks
+
+    held, most = RunFiles.weigh(), RunFiles.room()
+    said = f"{held / 1024 ** 3:.1f} of {most / 1024 ** 3:g} GB"
+    full = [f"the files agents made fill their room ({said}): new pictures found in their work are not kept; raise `agent_made_files_max_gb`"]
+    return Check(area="files", findings=full if held >= most else [], facts={"made": said})
+
+
 def repository() -> str | None:
     """`owner/name` of the repository this install names as its own (its package metadata's `Repository` link)."""
     try:
@@ -469,7 +479,7 @@ def look(run: Run = run_program, now: float | None = None) -> Health:
     started = time.monotonic()
     areas: dict[str, Callable[[], Check]] = {
         "link": lambda: link(moment, run), "refused": lambda: refused(moment), "app": lambda: app(moment), "units": lambda: units(run), "agents": lambda: agents(moment),
-        "limits": limits, "ci": lambda: ci(moment, run), "efficiency": lambda: efficiency(moment),
+        "limits": limits, "ci": lambda: ci(moment, run), "efficiency": lambda: efficiency(moment), "files": files,
     }
     pool = ThreadPoolExecutor(max_workers=len(areas), thread_name_prefix="doctor")
     futures = {name: pool.submit(check) for name, check in areas.items()}

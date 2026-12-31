@@ -1360,6 +1360,26 @@ class RunFiles:
         for path in agents_dir().glob(f"{_safe_run_id(run_id)}.file.*"):
             path.unlink(missing_ok=True)
 
+    @staticmethod
+    def weigh() -> int:
+        """The bytes of every file kept for a run on this computer."""
+        total = 0
+        with os.scandir(agents_dir()) as entries:
+            for entry in entries:
+                if entry.name.endswith(".kept") and ".file." in entry.name:
+                    try:
+                        total += entry.stat(follow_symlinks=False).st_size
+                    except FileNotFoundError:   # its run was forgotten meanwhile
+                        continue
+        return total
+
+    @staticmethod
+    def room() -> int:
+        """The most those files may weigh (`agent_made_files_max_gb`)."""
+        from galaius.config.settings import Config   # noqa: PLC0415 — circular: the settings read this module's folder
+
+        return int(Config().agent_made_files_max_gb * 1024 ** 3)
+
     @classmethod
     def attach(cls, run_id: str, pulled: Iterable[tuple[AttachedFile, Path]]) -> tuple[HandedFile, ...]:
         """Each file a person attached, already on this computer (`WorkspaceTransfers.pulled`), kept for run `run_id` under its key as

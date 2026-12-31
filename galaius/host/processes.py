@@ -539,7 +539,7 @@ def process_parent(pid: int) -> int | None:
 def _proc(name: str) -> str:
     """`/proc/<name>` as it reads now: by its descriptor alone, as every look at the runs at work asks hundreds of them and a path object
     and a text file around each cost four times the read (2026-12-31)."""
-    descriptor = os.open(f"/proc/{name}", os.O_RDONLY | os.O_CLOEXEC)
+    descriptor = os.open(f"/proc/{name}", os.O_RDONLY)   # never inherited (PEP 446); no O_CLOEXEC, a name Windows lacks: there the file is absent, an OSError
     try:
         said = b""
         while chunk := os.read(descriptor, 65536):
