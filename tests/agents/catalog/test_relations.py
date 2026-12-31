@@ -115,6 +115,24 @@ def test_the_card_says_whom_the_run_works_for_what_is_at_work_and_where_its_repo
     ]
 
 
+@pytest.mark.parametrize(("text", "role", "served", "told"), [
+    ("You are a tester.", "eng", ("Read", "mcp__galaius__report_write"), True),
+    ("Hand over with result_write as your last act.", "eng", ("Read", "mcp__galaius__report_write"), False),   # its own text says it
+    ("You are a tester.", "eng", ("Read",), False),                                                            # it holds no such tool
+    ("You are a tester.", "eng", None, False),
+    ("You head this conversation.", "lead", ("Read", "mcp__galaius__report_write"), False),                    # its person reads its messages
+    (None, "eng", ("Read", "mcp__galaius__report_write"), False),                                              # its text is gone
+])
+def test_a_run_whose_text_is_older_than_the_hand_over_is_told_of_it_as_its_turn_starts(tmp_path, text, role, served, told):
+    """2026-12-31: 22 of 29 runs that ended held the tool, never called it, and their person read a report written for an agent."""
+    definition = tmp_path / "role.md"
+    if text is not None:
+        definition.write_text(text)
+    run = _run(role, working=True).model_copy(update={"served_tools": served, "definition_path": str(definition)})
+    assert ("result_write" in relations.card(run)) == told
+    assert "result_write" not in relations.card(run, mid_turn=True)
+
+
 def test_a_card_lists_the_conversations_other_runs_at_work_and_a_top_run_reports_to_the_person(team):
     _run("helper", parent="eng", working=True)
     card = relations.card(reg.get_run(IDS["lead"])).splitlines()
