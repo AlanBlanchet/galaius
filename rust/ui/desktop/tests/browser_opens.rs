@@ -28,13 +28,31 @@ document.querySelector("button").addEventListener("click", async () => {
 });
 </script></body></html>"##;
 
+/// The whole page is one link, first one that asks for its own window, then a plain one; a while after each press, the page
+/// asks for a page of its own choosing.
+const LINKS: &str = r##"<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><link rel="manifest" href="/manifest"><title>stands in</title></head>
+<body style="margin:0"><a style="display:block;width:100vw;height:100vh" target="_blank" href="https://link.example/1">leave</a><script>
+let presses = 0;
+fetch("/at/drawn");
+const link = document.querySelector("a");
+link.addEventListener("click", () => {
+  const press = ++presses;
+  setTimeout(async () => {
+    const said = await galaiusDesktop.browse("https://twice.example/");
+    link.removeAttribute("target");
+    link.href = "https://link.example/2";
+    fetch("/at/after-" + press + "/" + said);
+  }, 1500);
+});
+</script></body></html>"##;
+
 fn presses(run: &Run) {
     let done = Command::new("xdotool").args(["mousemove", "300", "300", "click", "1"]).env("DISPLAY", &run.screen).status();
     assert!(done.is_ok_and(|done| done.success()), "the press");
 }
 
-fn starts(browser: &str) -> Option<Run> {
-    let run = Command::new("xdotool").arg("version").output().ok().and_then(|_| Run::start(PAGE, browser));
+fn starts(page: &'static str, browser: &str) -> Option<Run> {
+    let run = Command::new("xdotool").arg("version").output().ok().and_then(|_| Run::start(page, browser));
     if run.is_none() {
         eprintln!("not run: this computer has no Xvfb or no xdotool");
     }
@@ -43,7 +61,7 @@ fn starts(browser: &str) -> Option<Run> {
 
 #[test]
 fn one_press_opens_the_browser_once_however_long_the_address_took() {
-    let Some(mut run) = starts(r#"echo "$1" >> "$HOME/opened.txt""#) else { return };
+    let Some(mut run) = starts(PAGE, r#"echo "$1" >> "$HOME/opened.txt""#) else { return };
     run.until("a page that asks with no press is told so", |run| (run.asked("/at/unasked/unheard") == 1).then_some(()));
     std::thread::sleep(Duration::from_millis(500));
     for press in [1, 2] {
@@ -64,9 +82,22 @@ fn one_press_opens_the_browser_once_however_long_the_address_took() {
 
 #[test]
 fn a_browser_that_does_not_open_is_said_to_the_page() {
-    let Some(mut run) = starts("exit 3") else { return };
+    let Some(mut run) = starts(PAGE, "exit 3") else { return };
     run.until("the page is drawn", |run| (run.asked("/at/unasked/unheard") == 1).then_some(()));
     std::thread::sleep(Duration::from_millis(500));
     presses(&run);
     run.until("the page is told it did not open", |run| (run.asked("/at/press-1/failed") == 1).then_some(()));
+}
+
+#[test]
+fn a_link_he_presses_is_all_that_press_opens() {
+    let Some(mut run) = starts(LINKS, r#"echo "$1" >> "$HOME/opened.txt""#) else { return };
+    run.until("the page is drawn", |run| (run.asked("/at/drawn") == 1).then_some(()));
+    std::thread::sleep(Duration::from_millis(1500));
+    for press in [1, 2] {
+        presses(&run);
+        run.until("the page opens nothing more with that press", |run| (run.asked(&format!("/at/after-{press}/unheard")) == 1).then_some(()));
+    }
+    let opened = std::fs::read_to_string(run.home.join("opened.txt")).expect("what was opened");
+    assert_eq!(opened.lines().collect::<Vec<_>>(), ["https://link.example/1", "https://link.example/2"]);
 }

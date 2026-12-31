@@ -51,15 +51,23 @@ pub fn goes(server: &str, url: &str) -> Goes {
     }
 }
 
+/// The host and port `host[:port]` stands for over https, however it is written: the usual port named or left empty, the
+/// name closed by a dot.
+fn at_https(host: &str) -> (String, u32) {
+    let (name, port) = host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|byte| byte.is_ascii_digit())).unwrap_or((host, ""));
+    (name.trim_end_matches('.').to_ascii_lowercase(), port.parse().unwrap_or(443))
+}
+
 /// Whether a page may hand `url` to the system browser itself: another site's page over https, as `goes` lets one out, and
 /// written as the web view writes an address (nothing the browser would read otherwise, no name before the host).
 pub fn leaves(server: &str, url: &str) -> bool {
     let host = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or("");
     goes(server, url) == Goes::Browser
+        && server.to_ascii_lowercase().strip_prefix("https://").is_none_or(|own| at_https(own) != at_https(host))
         && url.len() <= 8192
         && !host.is_empty()
         && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte))
-        && url.bytes().all(|byte| byte.is_ascii_graphic() && !b"\"'<>\\^`{|}".contains(&byte))
+        && url.bytes().all(|byte| byte.is_ascii_graphic() && !b"\"<>\\`{}".contains(&byte))
 }
 
 /// What a page tells the app (`window.ipc.postMessage`, one JSON object).
@@ -307,10 +315,20 @@ mod tests {
     fn a_page_hands_the_browser_another_sites_address_over_https_and_nothing_else() {
         assert!(leaves(SERVER, "https://accounts.google.com/o/oauth2/v2/auth?scope=a%20b&state=x-y_z&redirect_uri=https%3A%2F%2Fgalaius.example%2Fcb"));
         assert!(leaves(SERVER, "https://127.0.0.1:8443/x"));
+        assert!(leaves(SERVER, "https://[::1]/x"));
+        // Another port of the same computer is another site; a valid address may hold these three.
+        assert!(leaves(SERVER, "https://galaius.example:8443/"));
+        assert!(leaves(SERVER, "https://sign.example/auth?scope=a|b&claims=it's^2"));
+        assert!(leaves("http://127.0.0.1:8817", "https://127.0.0.1/x"));
         for refused in [
             "http://accounts.google.com/",
             "https://galaius.example/plateform/",
             "https://GALAIUS.example/v1/auth/window",
+            "https://galaius.example:443/v1/auth/window",
+            "https://galaius.example:0443/v1/auth/window",
+            "https://galaius.example:/v1/auth/window",
+            "https://galaius.example./v1/auth/window",
+            "https://Galaius.example.:443/api/auth/google/start",
             "https://galaius.example/api/auth/google/start",
             "mailto:someone@example.org",
             "file:///etc/passwd",

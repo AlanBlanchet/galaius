@@ -859,7 +859,11 @@ impl App {
                     self.left(&ask, "unheard", view);
                 }
             }
-            Told::Leaves(url) => self.leaves(url, None),
+            Told::Leaves(url) => {
+                // What his press did: the page opens nothing more with it.
+                self.pressed.spend_within(LEAVES_WITHIN);
+                self.leaves(url, None);
+            }
             Told::Left(Some(ask), opened) => self.left(&ask, if opened { "opened" } else { "failed" }, view),
             Told::Left(None, opened) => {
                 if !opened {
