@@ -242,7 +242,7 @@ impl Place for Window {
 
 fn opened(here: &Here, window: &Window) -> Talk<Here, Window> {
     let talk = Talk::new(here.clone(), window.clone(), Conversation::default());
-    talk.begins();
+    talk.begins(None);
     window.settles();
     talk
 }
@@ -301,7 +301,7 @@ fn what_he_presses_before_it_is_read_is_done_once_it_is_unless_he_goes_on_writin
             window.writes("early and");
             talk.typed();
         }
-        talk.begins();
+        talk.begins(None);
         window.settles();
         let taken = here.0.lock().unwrap().taken.len();
         let copied = window.0.copied.borrow().clone();

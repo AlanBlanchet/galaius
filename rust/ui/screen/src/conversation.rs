@@ -810,6 +810,11 @@ impl Conversation {
         }
     }
 
+    /// What the box says before he does.
+    pub fn hint(&self) -> String {
+        self.language().ask().replace("{}", MAIN)
+    }
+
     /// The box he writes in.
     pub fn dock(&self) -> Block {
         let language = self.language();
@@ -818,7 +823,7 @@ impl Conversation {
         }
         let line = block(Look::BoxLine)
             .with(block(Look::AttachKey).press(Press::Attach).named(language.attach()).with(Node::Sign(Sign::Attach, Look::SendSign)))
-            .with(Node::Field(Field { look: Look::Field, hint: language.ask().replace("{}", MAIN) }))
+            .with(Node::Field(Field { look: Look::Field, hint: self.hint() }))
             .with(block(Look::Plain).key("mic").all(self.mic().into_iter().map(Node::from)))
             .with(block(Look::SendKey).press(Press::Send).named(language.send()).with(Node::Sign(Sign::Send, Look::SendSign)));
         block(Look::Box).with(block(Look::BoxKeys).key("keys").all(self.keys().into_iter().map(Node::from))).with(line)

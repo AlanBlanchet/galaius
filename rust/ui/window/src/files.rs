@@ -154,7 +154,7 @@ impl Galaius {
     }
 
     /// `file` over the page, until he closes it.
-    fn read_file(&mut self, file: File, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn read_file(&mut self, file: File, window: &mut Window, cx: &mut Context<Self>) {
         let Some(reads) = self.reads.clone() else { return };
         let with = With { here: self.here, theme: self.theme.clone(), language: self.language, reads };
         let over = cx.new(|cx| Over::new(file, with, window, cx));
@@ -242,6 +242,9 @@ impl Galaius {
             return;
         }
         self.show(Screen::Chat, cx);
+        if self.talking().is_some() {
+            return self.hands(files, cx);
+        }
         // Nothing stays over the box they go to, nor what an earlier press came to. An answer he began waits for him there.
         self.laid = self.read.take().filter(|read| read.read(cx).begun(cx));
         (self.file, self.viewer, self.said, self.choosing) = (None, None, None, false);

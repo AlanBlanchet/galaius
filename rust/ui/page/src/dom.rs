@@ -301,7 +301,7 @@ pub fn start() {
             sent.pressed(&Press::Send);
         });
     }
-    talk.begins();
+    talk.begins(None);
 }
 
 /// What the address says stands over the conversation.

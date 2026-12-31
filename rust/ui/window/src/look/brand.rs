@@ -49,6 +49,9 @@ fn give<'a>(faces: impl Iterator<Item = &'a [u8]>, cx: &App) {
 /// The built-in faces, before anything is drawn.
 pub fn load_faces(cx: &App) {
     give(FACES.iter().chain(&LOOK[..4]).map(|(_, bytes)| *bytes), cx);
+    if let Err(why) = cx.text_system().add_fonts(galaius_paint::talking::letters()) {
+        log::error!("the letters of the conversation were not read: {why}");
+    }
 }
 
 /// The look worn, and its files that are not built in.

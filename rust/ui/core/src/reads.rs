@@ -68,6 +68,11 @@ impl<P: Platform, C: Clock> Reads<P, C> {
         self.client.mark()
     }
 
+    /// The one signed in, for a screen that reads by itself.
+    pub fn client(&self) -> Client<P> {
+        self.client.clone()
+    }
+
     pub fn workspace(&self) -> &str {
         &self.workspace
     }

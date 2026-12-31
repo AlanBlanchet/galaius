@@ -322,6 +322,9 @@ pub struct Galaius {
     pub(crate) stream_pane: Entity<Pane>,
     /// His message to the open conversation, being written.
     pub(crate) composer: Entity<TextareaState>,
+    /// The open conversation on the screen every front shares; the one he asked the window's own page of.
+    pub(crate) talked: Option<crate::talked::Talked>,
+    pub(crate) usual: Option<String>,
     /// The words not sent yet of each place he writes in, and the place the box holds the words of.
     pub(crate) drafts: HashMap<String, String>,
     pub(crate) voice: Voice,
@@ -471,6 +474,8 @@ impl Galaius {
             copied_line: None,
             row_ids: Vec::new(),
             viewer: None,
+            talked: None,
+            usual: None,
             roles: HashMap::new(),
             room: room::share(CARD_WIDTH),
             entered: 0,
@@ -1621,6 +1626,9 @@ impl Galaius {
 
     /// What is open, whole; else his projects beside what waits on him, and the box that starts a conversation.
     fn chat(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(view) = self.talking() {
+            return div().size_full().child(view.clone()).into_any_element();
+        }
         if self.state.selected.is_some() || self.in_project {
             return self.page(cx);
         }
@@ -2150,6 +2158,7 @@ impl Render for Galaius {
         }
         self.share(window.viewport_size().width);
         self.turn_page(window, cx);
+        self.talks(window, cx);
         self.put_said(window, cx);
         let since = self.here.since_start().as_millis();
         if !std::mem::replace(&mut self.drawn, true) {

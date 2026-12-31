@@ -180,6 +180,8 @@ pub(crate) struct Voice {
     /// A recording the server has not written down, and what makes sending it again the same use.
     held: Option<(Vec<u8>, String)>,
     task: Option<Task<()>>,
+    /// The screen it records for now, which has it written down itself.
+    lent: Option<async_channel::Sender<Vec<u8>>>,
     /// The microphones there are, the one he picked, and whether he is picking.
     microphones: Vec<Microphone>,
     picked: Picked,
@@ -202,7 +204,7 @@ impl Voice {
         });
         cx.observe(&speech, |view, _, cx| view.heard(cx)).detach();
         cx.subscribe(&speech, |view, _, event: &SpeechEvent, cx| view.spoke(event, cx)).detach();
-        Self { speech, take, hears: None, asked: None, second: 0, told: None, stopped_itself: false, place: String::new(), held: None, task: None, microphones: Vec::new(), picked, picking: false }
+        Self { speech, take, hears: None, asked: None, second: 0, told: None, stopped_itself: false, place: String::new(), held: None, task: None, lent: None, microphones: Vec::new(), picked, picking: false }
     }
 
     fn recording(&self, cx: &App) -> bool {
@@ -307,14 +309,21 @@ impl Galaius {
         match event {
             SpeechEvent::Final(_) => {
                 let take = std::mem::take(&mut *self.voice.take.borrow_mut());
+                if let Some(lent) = self.voice.lent.take() {
+                    let _ = lent.try_send(wav(&take.samples));
+                    return cx.notify();
+                }
                 self.voice.held = Some((wav(&take.samples), client::random(18)));
                 self.write_down(cx);
             }
             SpeechEvent::Error(error) => {
                 log::warn!("the microphone: {error}");
+                // Dropped, it says that nothing was heard.
+                self.voice.lent = None;
                 self.voice.told = Some(Told::Failed(microphone_words(error, self.language).to_owned()));
             }
-            SpeechEvent::Started | SpeechEvent::Partial(_) | SpeechEvent::Cancelled => {}
+            SpeechEvent::Cancelled => self.voice.lent = None,
+            SpeechEvent::Started | SpeechEvent::Partial(_) => {}
         }
         cx.notify();
     }
@@ -390,6 +399,19 @@ impl Galaius {
     /// A recording is for the box he sees: another place opened, it is dropped.
     pub(crate) fn hush(&mut self, cx: &mut Context<Self>) {
         self.voice.speech.update(cx, |speech, cx| if speech.status().is_capturing() { speech.cancel(cx) });
+    }
+
+    /// The microphone for another screen's box: its sound comes once, when it ends; none, where it cannot record.
+    pub(crate) fn lends_voice(&mut self, cx: &mut Context<Self>) -> async_channel::Receiver<Vec<u8>> {
+        let (says, said) = async_channel::bounded(1);
+        self.hush(cx);
+        self.voice.lent = Some(says);
+        self.listen(cx);
+        said
+    }
+
+    pub(crate) fn ends_voice(&mut self, cx: &mut Context<Self>) {
+        self.voice.speech.update(cx, |speech, cx| speech.stop(cx));
     }
 
     fn press_voice(&mut self, cx: &mut Context<Self>) {

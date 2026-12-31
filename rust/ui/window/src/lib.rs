@@ -20,6 +20,7 @@ mod rail;
 mod reader;
 mod sheet;
 mod shell;
+mod talked;
 mod thread;
 mod tour;
 mod view;

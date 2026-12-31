@@ -121,6 +121,11 @@ impl Galaius {
         }
     }
 
+    /// The page at `address` on the web, in the app's own web page where there is one.
+    pub(crate) fn on_web(&self, address: &str) {
+        self.here.open(&self.here.server().page(address));
+    }
+
     /// The page at `address`, when this window draws it: whether it does.
     pub(crate) fn reach(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(at) = SHEETS.iter().position(|made| (made.draws)(address)) {

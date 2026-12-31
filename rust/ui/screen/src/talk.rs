@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use galaius_ui_core::api::{Before, Channel, Message, Stop, Transcribe, Upload, FILE_BYTES};
+use galaius_ui_core::api::{Bytes, Before, Channel, Message, Stop, Transcribe, Upload, FILE_BYTES};
 use galaius_ui_core::client::{encode, random, Client, Error, Plain};
 use galaius_ui_core::lists::Answered;
 use galaius_ui_core::platform::{Clock, Pending, Platform};
@@ -100,8 +100,9 @@ impl<P: Platform, H: Place> Talk<P, H> {
         }))
     }
 
-    /// Reads it and follows it as long as the place lives. The words he had not sent are back in the box.
-    pub fn begins(&self) {
+    /// Reads it and follows it as long as the place lives, as `client` where he is signed in already. The words he had not
+    /// sent are back in the box.
+    pub fn begins(&self, client: Option<Client<P>>) {
         let held = &self.0;
         if held.place.written().is_empty() {
             if let Some(words) = held.place.kept(&self.draft()) {
@@ -111,7 +112,13 @@ impl<P: Platform, H: Place> Talk<P, H> {
         let talk = self.clone();
         held.place.runs(Box::pin(async move {
             let held = &talk.0;
-            let Ok((client, _)) = Client::enter(held.platform.clone(), held.platform.server(), Theme::Light, false, None, |_| {}).await else { return };
+            let client = match client {
+                Some(client) => client,
+                None => match Client::enter(held.platform.clone(), held.platform.server(), Theme::Light, false, None, |_| {}).await {
+                    Ok((client, _)) => client,
+                    Err(_) => return,
+                },
+            };
             held.client.replace(Some(client.clone()));
             if held.shown.borrow().over == Over::Agents {
                 talk.reads_crew();
@@ -123,6 +130,18 @@ impl<P: Platform, H: Place> Talk<P, H> {
             })
             .await;
         }));
+    }
+
+    /// What it shows now, read by what paints it.
+    pub fn shown<R>(&self, read: impl FnOnce(&Conversation) -> R) -> R {
+        read(&self.0.shown.borrow())
+    }
+
+    /// The bytes of a picture it shows; None: not signed in yet, or no address of its server.
+    pub fn bytes(&self, address: &str) -> Option<Pending<Result<Vec<u8>, Error>>> {
+        let client = self.0.client.borrow().clone()?;
+        let place = address.strip_prefix(&self.0.shown.borrow().facts.root).unwrap_or(address);
+        Some(client.ask(Bytes::of(place, &self.0.platform.server())?))
     }
 
     fn hears(&self, update: Update) {
@@ -344,14 +363,15 @@ impl<P: Platform, H: Place> Talk<P, H> {
         }
     }
 
-    /// `files` join what he writes: each goes to the server at once, a message then names it.
-    fn joins(&self, files: Vec<(String, Vec<u8>)>) {
+    /// `files` join what he writes, each by its name and its bytes (None: they cannot be read): each goes to the server at
+    /// once, a message then names it.
+    pub fn joins(&self, files: impl IntoIterator<Item = (String, Option<Vec<u8>>)>) {
         let held = &self.0;
         for (name, bytes) in files {
             let key = random(8);
-            let fits = bytes.len() as u64 <= FILE_BYTES;
-            held.shown.borrow_mut().joined.push(Joined { key: key.clone(), name: name.clone(), held: None, failed: !fits });
-            let answer = held.client.borrow().clone().filter(|_| fits).map(|client| client.ask(Upload { workspace: held.workspace.clone(), name, bytes }));
+            let bytes = bytes.filter(|bytes| bytes.len() as u64 <= FILE_BYTES);
+            held.shown.borrow_mut().joined.push(Joined { key: key.clone(), name: name.clone(), held: None, failed: bytes.is_none() });
+            let answer = held.client.borrow().clone().zip(bytes).map(|(client, bytes)| client.ask(Upload { workspace: held.workspace.clone(), name, bytes }));
             let talk = self.clone();
             held.place.runs(Box::pin(async move {
                 let got = match answer {
@@ -492,7 +512,7 @@ impl<P: Platform, H: Place> Talk<P, H> {
             Press::Reread => self.reads_crew(),
             Press::Attach => {
                 let (picked, talk) = (held.place.picks(), self.clone());
-                held.place.runs(Box::pin(async move { talk.joins(picked.await) }));
+                held.place.runs(Box::pin(async move { talk.joins(picked.await.into_iter().map(|(name, bytes)| (name, Some(bytes)))) }));
             }
             Press::Detach(key) => {
                 held.shown.borrow_mut().joined.retain(|one| one.key != *key);
