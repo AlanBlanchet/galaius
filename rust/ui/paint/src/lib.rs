@@ -107,7 +107,8 @@ impl Painter {
             }
             Node::Picture(picture) => {
                 let style = picture.look.style(self.wide);
-                img(SharedString::from(picture.address.clone())).size(px(style.side.unwrap_or(156.0))).object_fit(ObjectFit::Cover).into_any_element()
+                let drawn = img(SharedString::from(picture.address.clone()));
+                if style.whole { drawn.w_full().object_fit(ObjectFit::Contain).into_any_element() } else { drawn.size(px(style.side.unwrap_or(156.0))).object_fit(ObjectFit::Cover).into_any_element() }
             }
             Node::Field(field) => dressed(div(), &field.look.style(self.wide)).child((self.field)(field)).into_any_element(),
         }

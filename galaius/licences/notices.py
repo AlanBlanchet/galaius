@@ -236,7 +236,7 @@ class Carried:
 
     @classmethod
     def notices(cls, folder: Path) -> Iterator[Notice]:
-        inner = {path.parent for path in folder.glob("*/**/Cargo.lock")}
+        inner = {path.parent for path in (*folder.glob("*/**/Cargo.lock"), *(path for path in folder.glob("*/Cargo.toml") if (path.parent / "LICENSE").is_file()))}   # programs, and crates: noticed as such
         for path in sorted(folder.rglob("*")):
             if not is_licence(path) or path.parent == folder or inner.intersection(path.parents) or {"target", "node_modules", "crates"}.intersection(path.parts):
                 continue
@@ -275,7 +275,7 @@ class Crates:
             if (key := waiting.pop()) not in seen:
                 seen.add(key)
                 waiting += needs[key]
-        return Path(told["workspace_root"]), [packages[key] for key in seen if packages[key]["source"]]
+        return Path(told["workspace_root"]), [packages[key] for key in seen if packages[key]["source"] or packages[key]["repository"]]
 
     @classmethod
     def notice(cls, crate: dict, extra: Path) -> Notice:
@@ -284,7 +284,7 @@ class Crates:
         if crate["license_file"] and (named := folder / crate["license_file"]).is_file():
             files.add(named)
         registry = (crate["source"] or "").startswith(("registry+", "sparse+"))
-        source = f"https://crates.io/crates/{name}/{version}" if registry else (crate["source"] or "").removeprefix("git+")
+        source = f"https://crates.io/crates/{name}/{version}" if registry else (crate["source"] or crate["repository"] or "").removeprefix("git+")
         terms = Terms.first([crate["license"] or "", "Apache-2.0" if crate["license_file"] and "Apache License" in "".join(map(text_of, files)) else ""])
         texts = [text_of(path) for path in sorted(files)]
         found = Notice.package(name, version, terms, texts, source, ", ".join(re.sub(r"\s*<[^>]*>", "", author) for author in crate["authors"]))

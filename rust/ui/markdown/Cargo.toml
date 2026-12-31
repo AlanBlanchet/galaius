@@ -1,0 +1,22 @@
+# pulldown-cmark 0.13.6 (MIT, LICENSE beside), read by `screen` for what an agent writes. Two files differ from upstream, both for the
+# size of what a phone downloads: `src/entities.rs` (the names people write, not all 2,125) and `src/fold.rs` (labels compared in
+# lowercase by the standard library, in place of the `unicase` crate and its tables). The writer of HTML and the program are left out.
+[package]
+name = "pulldown-cmark"
+version = "0.13.6"
+edition = "2021"
+authors = ["Raph Levien <raph.levien@gmail.com>", "Marcus Klaas de Vries <mail@marcusklaas.nl>"]
+license = "MIT"
+repository = "https://github.com/raphlinus/pulldown-cmark"
+publish = false
+
+[lib]
+name = "pulldown_cmark"
+doctest = false
+
+[dependencies]
+bitflags = "2"
+memchr = "2.5"
+
+[lints.rust]
+unexpected_cfgs = "allow"

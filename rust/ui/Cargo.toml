@@ -9,6 +9,10 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+# The reader of what agents write, without the tables no message needs: `markdown/Cargo.toml` says what differs.
+[patch.crates-io]
+pulldown-cmark = { path = "markdown" }
+
 [profile.release]
 opt-level = 3
 lto = "thin"

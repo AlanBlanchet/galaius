@@ -16,9 +16,20 @@ use web_sys::{Document, Element, Event, HtmlInputElement, HtmlTextAreaElement, K
 const AHEAD: i32 = 2400;
 /// Nearer its end than this (px), he reads the end.
 const END: i32 = 24;
+/// The room left over a row brought to the top (px).
+const LEAD: f64 = 8.0;
 
 fn document() -> Option<Document> {
     web_sys::window()?.document()
+}
+
+#[wasm_bindgen]
+extern "C" {
+    /// The microphone, as `foot.js` holds it: a WAV once `ends` is said.
+    #[wasm_bindgen(js_namespace = voice, catch)]
+    async fn starts() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_namespace = voice)]
+    fn ends();
 }
 
 fn by_id(id: &str) -> Option<Element> {
@@ -138,7 +149,9 @@ impl Place for Tab {
         let kept: Vec<String> = location.search().unwrap_or_default().trim_start_matches('?').split('&').filter(|pair| !pair.is_empty() && Over::of(pair) == Over::Nothing).map(str::to_owned).collect();
         let query = kept.into_iter().chain(Some(over.word()).filter(|word| !word.is_empty())).collect::<Vec<_>>().join("&");
         let address = format!("{}{}{query}", location.pathname().unwrap_or_default(), if query.is_empty() { "" } else { "?" });
-        let _ = history.map(|history| history.push_state_with_url(&JsValue::NULL, "", Some(&address)));
+        // From one picture to the next, the way back still leaves the pictures.
+        let instead = matches!((named(), over), (Over::Picture(..), Over::Picture(..)));
+        let _ = history.map(|history| if instead { history.replace_state_with_url(&JsValue::NULL, "", Some(&address)) } else { history.push_state_with_url(&JsValue::NULL, "", Some(&address)) });
         // What stands over the conversation is read from its top.
         let _ = by_id("over").map(|over| over.set_scroll_top(0));
     }
@@ -190,6 +203,34 @@ impl Place for Tab {
         let _ = by_id("scroll").map(|scroll| scroll.set_scroll_top(0));
     }
 
+    fn ends(&self) -> (bool, bool) {
+        by_id("scroll").map_or((true, true), |scroll| (scroll.scroll_height() - scroll.client_height() + scroll.scroll_top() < 2, scroll.scroll_top() > -END))
+    }
+
+    fn first_seen(&self) -> Option<String> {
+        let top = by_id("scroll")?.get_bounding_client_rect().top();
+        let rows = by_id("rows")?.children();
+        // A row already at the top, to the pixel, is the one he reads.
+        (0..rows.length()).filter_map(|at| rows.item(at)).find(|row| row.get_bounding_client_rect().bottom() > top + LEAD).and_then(|row| row.id().strip_prefix("r-").map(str::to_owned))
+    }
+
+    fn shows(&self, key: &str) {
+        let Some((scroll, row)) = by_id("scroll").zip(by_id(&crate::html::id(key))) else { return };
+        // Rows out of sight have no height of their own yet: said once more once they do.
+        for _ in 0..2 {
+            let by = row.get_bounding_client_rect().top() - scroll.get_bounding_client_rect().top() - LEAD;
+            scroll.set_scroll_top(scroll.scroll_top() + by.round() as i32);
+        }
+    }
+
+    fn hears(&self) -> Pending<Option<Vec<u8>>> {
+        async { Some(starts().await.ok()?.dyn_into::<js_sys::Uint8Array>().ok()?.to_vec()) }.boxed_local()
+    }
+
+    fn heard(&self) {
+        ends();
+    }
+
     fn copies(&self, words: &str) {
         let _ = web_sys::window().map(|window| window.navigator().clipboard().write_text(words));
     }
@@ -202,6 +243,10 @@ impl Place for Tab {
         let Some(field) = field() else { return };
         field.set_value(words);
         let _ = Event::new("written").map(|said| field.dispatch_event(&said));
+    }
+
+    fn listens(&self) {
+        let _ = field().map(|field| field.focus());
     }
 
     fn kept(&self, name: &str) -> Option<String> {

@@ -57,11 +57,15 @@ fn an_answer_reads_as_blocks_and_html_in_it_is_words() {
     assert_eq!(runs.iter().map(|run| (run.text.as_str(), run.bold, run.link.as_deref())).collect::<Vec<_>>(), [("A ", false, None), ("b", true, None), (" ", false, None), ("c", false, Some("https://x.y")), (" d", false, None)]);
     assert!(matches!(read.last(), Some(Node::Words(runs)) if runs[0].text.contains("<script>")));
     assert!(prose::read("", false).is_empty());
+    let said = |text: &str| prose::read(text, false).iter().map(|node| format!("{node:?}")).collect::<String>();
+    assert!(said("caf&eacute; &rarr;&#8364; &AMP; &Rarr;").contains("café →€ & ↠"));
+    assert!(said("&NotANameAnyoneWrites; &amp").contains("&NotANameAnyoneWrites; &amp"), "an unknown name stays the words it is");
+    assert!(said("[Été]\n\n[ÉTÉ]: https://x.y").contains("https://x.y"), "a label is found whatever its capitals");
 }
 
 #[test]
 fn a_press_is_found_again_by_its_word() {
-    for press in [Press::Work("a b".into()), Press::Again("k".into()), Press::Copy("k".into()), Press::Older, Press::Send, Press::Agents, Press::More, Press::Shut, Press::Reread, Press::Attach, Press::Detach("k".into())] {
+    for press in [Press::Work("a b".into()), Press::Again("k".into()), Press::Copy("k".into()), Press::Older, Press::Send, Press::Agents, Press::More, Press::Shut, Press::Reread, Press::Attach, Press::Detach("k".into()), Press::Own("k".into()), Press::See("1.2".into()), Press::Last, Press::Before, Press::Stop, Press::Speak, Press::Answer("k".into(), "a b".into())] {
         assert_eq!(Press::of(&press.word()), Some(press));
     }
     assert_eq!(Press::of("else"), None);
@@ -129,23 +133,35 @@ fn no_press_of_any_part_is_dead_and_every_address_is_the_apps() {
     let facts = Facts { root: "/app".into(), today: "/app/#chat?project=p&run=r".into(), run: "r".into(), project: Some(Project { id: "p&x".into(), name: "P".into() }), at_work: 2, works: true, ..Facts::default() };
     let mut shown = Conversation { facts, crew: Crew::Read(crew), items: vec![TranscriptItem { media, ..line(ItemKind::Final, "f") }], ..Conversation::default() };
     shown.joined.push(Joined { key: "j".into(), name: "n".into(), held: None, failed: false });
-    let mut addresses = Vec::new();
+    let (mut addresses, at) = (Vec::new(), shown.items[0].at as i64);
+    fn names(block: &crate::node::Block, seen: &mut Vec<String>) {
+        seen.extend(block.key.clone());
+        block.kids.iter().for_each(|kid| if let Node::Block(kid) = kid { names(kid, seen) });
+    }
     fn walk(block: &crate::node::Block, seen: &mut Vec<String>) {
         seen.extend(block.goes.clone());
         assert!(block.goes.is_none() || block.press.is_none(), "{block:?}");
         block.kids.iter().for_each(|kid| if let Node::Block(kid) = kid { walk(kid, seen) });
     }
-    for over in [Over::Nothing, Over::Agents, Over::More] {
+    for over in [Over::Nothing, Over::Agents, Over::More, Over::Picture(at, 0)] {
         shown.over = over;
-        for part in [Part::Head, Part::Rows, Part::Over, Part::Joined, Part::Bar] {
+        for part in [Part::Head, Part::Rows, Part::Over, Part::Joined, Part::Bar, Part::Keys, Part::Mic] {
             shown.part(part).iter().for_each(|block| walk(block, &mut addresses));
         }
+        let mut named = Vec::new();
+        for part in [Part::Head, Part::Rows, Part::Over, Part::Joined, Part::Bar] {
+            shown.part(part).iter().for_each(|block| names(block, &mut named));
+        }
+        names(&shown.dock(), &mut named);
+        let once: std::collections::HashSet<_> = named.iter().collect();
+        assert_eq!(once.len(), named.len(), "two pieces of one name, and a painter redraws the wrong one: {named:?}");
         for block in shown.part(Part::Bar) {
             assert!(block.press.is_some() || block.goes.is_some(), "{block:?}");
         }
     }
     assert!(addresses.iter().all(|address| address.starts_with("/app/") && !address.contains(['"', '<'])), "{addresses:?}");
     assert!(addresses.contains(&"/app/#chat?project=p&run=r&agent=ax".into()) && addresses.contains(&"/app/#chat?project=*&meet=1".into()), "{addresses:?}");
+    assert_eq!(Over::of(&format!("?{}", Over::Picture(at, 0).word())), Over::Picture(at, 0));
     assert!(format!("{:?}", { shown.over = Over::Agents; shown.part(Part::Over) }).contains("Fabricant"));
 }
 

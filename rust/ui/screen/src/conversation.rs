@@ -3,6 +3,7 @@
 
 use galaius_ui_core::api::{Attached, ItemKind, Media, MediaKind, RunState, TranscriptItem};
 use galaius_ui_core::client::Ask as _;
+use galaius_ui_core::lists::{Anchor, Choice};
 use galaius_ui_core::merge;
 use galaius_ui_core::stream::Update;
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,11 @@ pub struct Facts {
     /// Its agent is at work, and how many it called are.
     pub works: bool,
     pub at_work: usize,
+    /// It is itself at work: it can be told to stop.
+    pub runs: bool,
+    /// The computer it runs on, and whether that one is off.
+    pub pc: String,
+    pub pc_off: bool,
     pub read_only: bool,
 }
 
@@ -51,6 +57,8 @@ pub struct Record {
     pub state: Option<RunState>,
     pub at_work: Vec<String>,
     pub read_only: bool,
+    pub machine_name: Option<String>,
+    pub pc_off: bool,
 }
 
 /// An agent it called (`GET …/project-conversations/{run}/agents`), as its line says it.
@@ -69,9 +77,55 @@ pub struct Called {
     pub last_at: Option<String>,
 }
 
+/// What waits on him (`GET …/for-you`), as far as this screen shows it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Waits {
+    pub items: Vec<Asks>,
+}
+
+/// A question an agent put to him.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Asks {
+    pub id: String,
+    pub kind: String,
+    pub what: String,
+    pub text: String,
+    /// What it is about, and why it cannot be decided without him.
+    pub about: String,
+    pub answers: Vec<Choice>,
+    /// The place in `answers` of the one its agent would take.
+    pub advised: Option<usize>,
+    pub own_words: bool,
+    pub anchor: Option<Anchor>,
+    /// The conversation it was asked in.
+    pub conversation: Option<String>,
+    /// Where it is answered: `here`, or on a card or a page of its own.
+    pub press: String,
+}
+
+/// His answer to a question.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answering {
+    pub id: String,
+    /// What he chose, or wrote.
+    pub says: String,
+    pub stands: Stands,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stands {
+    Leaves,
+    Failed,
+    Left,
+}
+
 impl Facts {
     pub fn knows(&mut self, row: Record) {
         self.at_work = row.at_work.iter().filter(|run| **run != self.run).count();
+        self.runs = row.state == Some(RunState::Working);
+        (self.pc, self.pc_off) = (row.machine_name.unwrap_or_default(), row.pc_off);
         self.works = row.state == Some(RunState::Working) || self.at_work > 0;
         self.title = row.title;
         self.read_only = row.read_only;
@@ -131,6 +185,8 @@ pub enum Over {
     Work(i64),
     Agents,
     More,
+    /// The picture of that place (from 0) in the line of that second.
+    Picture(i64, usize),
 }
 
 impl Over {
@@ -141,6 +197,7 @@ impl Over {
             Self::Work(at) => format!("work={at}"),
             Self::Agents => "agents=1".into(),
             Self::More => "more=1".into(),
+            Self::Picture(at, place) => format!("picture={at}.{place}"),
         }
     }
 
@@ -148,11 +205,25 @@ impl Over {
     pub fn of(query: &str) -> Self {
         query.trim_start_matches('?').split('&').find_map(|pair| match pair.split_once('=')? {
             ("work", at) => at.split('.').next()?.parse().ok().map(Self::Work),
+            ("picture", place) => place.split_once('.').and_then(|(at, place)| Some(Self::Picture(at.parse().ok()?, place.parse().ok()?))),
             ("agents", _) => Some(Self::Agents),
             ("more", _) => Some(Self::More),
             _ => None,
         }).unwrap_or_default()
     }
+}
+
+/// His voice, on its way to words.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Voice {
+    #[default]
+    Quiet,
+    Heard,
+    Writes,
+    /// It was heard and not written: a press writes it again.
+    Failed,
+    /// This place does not give its microphone.
+    Refused,
 }
 
 /// The agents it called.
@@ -172,6 +243,9 @@ pub enum Part {
     Over,
     Joined,
     Bar,
+    /// Inside the box: the keys over where he writes, and the microphone's.
+    Keys,
+    Mic,
 }
 
 impl Part {
@@ -182,6 +256,9 @@ impl Part {
             Self::Over => "over",
             Self::Joined => "joined",
             Self::Bar => "bar",
+            // As the page names a block of these keys (`dock`).
+            Self::Keys => "r-keys",
+            Self::Mic => "r-mic",
         }
     }
 }
@@ -196,6 +273,15 @@ pub struct Conversation {
     pub older: Older,
     pub over: Over,
     pub crew: Crew,
+    /// The questions that wait on him here, those he answered since it is open still among them; his answers; the question
+    /// the box answers.
+    pub asks: Vec<Asks>,
+    pub answers: Vec<Answering>,
+    pub own: Option<String>,
+    pub voice: Voice,
+    /// He reads away from the last line; above what he reads there is something.
+    pub far: bool,
+    pub more_above: bool,
     /// The server does not answer.
     pub away: bool,
 }
@@ -288,6 +374,44 @@ impl Conversation {
         Some(mine.clone())
     }
 
+    /// What waits on him, read again: the questions of this conversation, and those he answered here, which say so.
+    pub fn waits(&mut self, read: Waits) {
+        let bare = |run: &str| run.split('@').next().unwrap_or_default().to_owned();
+        let mine = [bare(&self.facts.run), bare(&self.facts.address)];
+        let mut asks: Vec<Asks> = read.items.into_iter().filter(|one| one.kind == "question" && one.what != "failure" && one.conversation.as_deref().is_some_and(|run| mine.contains(&bare(run)))).collect();
+        let answered = |id: &str| self.answers.iter().any(|mine| mine.id == id && mine.stands != Stands::Failed);
+        for old in std::mem::take(&mut self.asks) {
+            if answered(&old.id) && !asks.iter().any(|one| one.id == old.id) {
+                asks.push(old);
+            }
+        }
+        self.asks = asks;
+        if self.own.as_ref().is_some_and(|own| !self.asks.iter().any(|one| one.id == *own)) {
+            self.own = None;
+        }
+    }
+
+    /// He answers question `id`: by the answer of `key`, or by `text`. None: it is not there, or answered already.
+    pub fn answers(&mut self, id: &str, key: Option<&str>, text: Option<&str>) -> Option<Answering> {
+        let one = self.asks.iter().find(|one| one.id == id)?;
+        if self.answers.iter().any(|mine| mine.id == id && mine.stands != Stands::Failed) {
+            return None;
+        }
+        let says = match key {
+            Some(key) => one.answers.iter().find(|answer| answer.key == key)?.label.clone(),
+            None => text.map(str::trim).filter(|text| !text.is_empty())?.to_owned(),
+        };
+        let mine = Answering { id: id.into(), says, stands: Stands::Leaves };
+        self.answers.retain(|old| old.id != id);
+        self.answers.push(mine.clone());
+        self.own = None;
+        Some(mine)
+    }
+
+    pub fn answer_stands(&mut self, id: &str, stands: Stands) {
+        self.answers.iter_mut().filter(|mine| mine.id == id).for_each(|mine| mine.stands = stands);
+    }
+
     /// The words of the row `key` names, as they were written.
     pub fn words(&self, key: &str) -> Option<&str> {
         self.items.iter().find(|item| item.id == key).map(|item| item.text.as_str())
@@ -312,22 +436,55 @@ impl Conversation {
         format!("work-{}", self.items.get(end).map_or("now", |item| &item.id))
     }
 
+    /// Where a file of it is read.
+    fn bytes(&self, one: &Media) -> String {
+        format!("{}/v1{}", self.facts.root, one.bytes(&self.facts.run).path())
+    }
+
+    fn picture(&self, one: &Media, look: Look) -> Node {
+        Node::Picture(Picture { look, address: self.bytes(one), name: one.label.clone() })
+    }
+
+    /// A picture seen large, the ones before and after it one press away.
+    fn large(&self, at: i64, place: usize) -> Vec<Block> {
+        let language = self.language();
+        let all: Vec<(i64, usize, &Media)> = self.items.iter().flat_map(|item| item.media.iter().enumerate().filter(|(_, one)| one.kind == MediaKind::Image).map(|(place, one)| (item.at as i64, place, one))).collect();
+        let Some(here) = all.iter().position(|one| (one.0, one.1) == (at, place)) else {
+            return vec![block(Look::Quiet).key("quiet").with(words(language.older_come()))];
+        };
+        let to = |one: Option<&(i64, usize, &Media)>, says: &str| one.map(|(at, place, _)| block(Look::OwnKey).press(Press::See(format!("{at}.{place}"))).with(words(says)).into());
+        let shown = all[here].2;
+        vec![
+            block(Look::OverTitle).role(crate::node::Role::Heading(2)).key("title").with(words(&shown.label)),
+            block(Look::Plain).key("picture").with(self.picture(shown, Look::Large)),
+            block(Look::LargeKeys)
+                .key("beside")
+                .all(to(here.checked_sub(1).and_then(|before| all.get(before)), language.previous()))
+                .all(to(all.get(here + 1), language.next()))
+                .with(block(Look::OwnKey).goes(self.bytes(shown)).with(words(language.download()))),
+        ]
+    }
+
     /// The pictures, then the files of a line.
-    fn shelf(&self, media: &[Media]) -> Option<Node> {
-        let address = |one: &Media| format!("{}/v1{}", self.facts.root, one.bytes(&self.facts.run).path());
-        let tile = |one: &Media| match one.kind {
-            MediaKind::Image => block(Look::PictureKey).goes(address(one)).with(Node::Picture(Picture { look: Look::Picture, address: address(one), name: one.label.clone() })),
+    fn shelf(&self, item: &TranscriptItem) -> Option<Node> {
+        let media = &item.media;
+        let tile = |(place, one): (usize, &Media)| match one.kind {
+            MediaKind::Image => block(Look::PictureKey).press(Press::See(format!("{}.{place}", item.at as i64))).with(self.picture(one, Look::Picture)),
             MediaKind::File => block(Look::FileKey)
-                .goes(address(one))
+                .goes(self.bytes(one))
                 .with(Node::Sign(Sign::File, Look::KeySign))
                 .with(block(Look::FileName).with(words(&one.label)))
                 .all(one.size.map(|size| block(Look::FileSize).with(words(weight(size, self.language()))).into())),
         };
-        (!media.is_empty()).then(|| block(Look::Shelf).all(media.iter().map(|one| tile(one).into())).into())
+        (!media.is_empty()).then(|| block(Look::Shelf).all(media.iter().enumerate().map(|one| tile(one).into())).into())
     }
 
     fn mine(&self, key: &str, text: &str, beside: Option<Node>, under: Block) -> Block {
-        let bubble = (!text.trim().is_empty()).then(|| block(Look::Bubble).all(prose::read(text, true)).into());
+        let said = |node| match node {
+            Node::Block(one) if one.look == Look::Paragraph => Node::Block(Block { look: Look::HisWords, ..one }),
+            other => other,
+        };
+        let bubble = (!text.trim().is_empty()).then(|| block(Look::Bubble).all(prose::read(text, true).into_iter().map(said)).into());
         block(Look::Row).key(key).with(block(Look::Mine).all(bubble).all(beside).with(under))
     }
 
@@ -349,7 +506,7 @@ impl Conversation {
         match row {
             Row::Mine(at) => {
                 let item = &self.items[at];
-                self.mine(&item.id, &item.text, self.shelf(&item.media), block(Look::When).with(words(hour(item.at, self.facts.clock))))
+                self.mine(&item.id, &item.text, self.shelf(item), block(Look::When).with(words(hour(item.at, self.facts.clock))))
             }
             Row::Work(_, end) => {
                 let key = self.work_key(end);
@@ -377,9 +534,60 @@ impl Conversation {
                                     .with(words(language.copy_answer())),
                             ),
                     )
-                    .with(block(Look::Answer).all(prose::read(&item.text, false)).all(self.shelf(&item.media)))
+                    .with(block(Look::Answer).all(prose::read(&item.text, false)).all(self.shelf(item)))
             }
         }
+    }
+
+    /// A question's card: its words, its answers one press each, his own words; answered, what he said.
+    fn asks(&self, one: &Asks) -> Block {
+        let language = self.language();
+        let mine = self.answers.iter().find(|mine| mine.id == one.id);
+        let mut card = block(Look::Asks)
+            .key(format!("asks-{}", one.id))
+            .with(block(Look::AsksHead).with(Node::Sign(Sign::Inbox, Look::KeySign)).with(words(language.question())))
+            .with(block(Look::AsksWords).all(prose::read(&one.text, false)));
+        if let Some(mine) = mine.filter(|mine| mine.stands != Stands::Failed) {
+            let (sign, look) = if mine.stands == Stands::Left { (Sign::Done, Look::WorkSign) } else { (Sign::Working, Look::WorkingSign) };
+            return card.with(block(Look::Answered).with(Node::Sign(sign, look)).with(block(Look::WorkWords).with(words(language.answered().replace("{}", &mine.says)))));
+        }
+        if !one.about.trim().is_empty() && one.about.trim() != one.text.trim() {
+            card = card.with(block(Look::AsksWhy).all(prose::read(&one.about, false)));
+        }
+        if mine.is_some() {
+            card = card.with(block(Look::Quiet).with(words(language.answer_not())));
+        }
+        // A mail to read before it leaves, a page of its own: answered there.
+        if one.press != "here" || self.facts.read_only {
+            return card.with(block(Look::AnswerKey).goes(self.facts.today.clone()).with(block(Look::ListWords).with(block(Look::ListName).with(words(language.answer_there())))).with(Node::Sign(Sign::More, Look::MoreSign)));
+        }
+        let answer = |(at, answer): (usize, &Choice)| {
+            let detail = (!answer.detail.trim().is_empty()).then(|| block(Look::AnswerSays).with(words(answer.detail.trim())).into());
+            block(Look::AnswerKey)
+                .press(Press::Answer(one.id.clone(), answer.key.clone()))
+                .with(block(Look::ListWords).with(block(Look::ListName).with(words(&answer.label))).all(detail))
+                .all((one.advised == Some(at)).then(|| block(Look::Advised).with(words(language.advised())).into()))
+                .into()
+        };
+        let own = one.own_words && self.own.as_ref() != Some(&one.id);
+        card.all(one.answers.iter().enumerate().map(answer)).all(own.then(|| block(Look::OwnKey).press(Press::Own(one.id.clone())).with(words(language.own_words())).into()))
+    }
+
+    /// The rows in order of time, each question where it was asked: under what led to it, above what he said after.
+    fn told(&self) -> Vec<Block> {
+        let when = |one: &Asks| one.anchor.as_ref().and_then(|anchor| anchor.at).unwrap_or(f64::MAX);
+        let mut asks: Vec<&Asks> = self.asks.iter().collect();
+        asks.sort_by(|one, other| when(one).total_cmp(&when(other)));
+        let (mut asks, mut told) = (asks.into_iter().peekable(), Vec::new());
+        for row in rows(&self.items) {
+            let (Row::Mine(at) | Row::Answer(at) | Row::Work(at, _)) = row;
+            while let Some(one) = asks.next_if(|one| when(one) < self.items[at].at) {
+                told.push(self.asks(one));
+            }
+            told.push(self.row(row));
+        }
+        told.extend(asks.map(|one| self.asks(one)));
+        told
     }
 
     /// What stands above its first line, its rows, what is under its last one: each has a key.
@@ -392,7 +600,7 @@ impl Conversation {
             Older::Failed => Some(quiet("older", language.older_failed()).press(Press::Older)),
         };
         let away = self.away.then(|| quiet("away", language.away()));
-        above.into_iter().chain(rows(&self.items).into_iter().map(|row| self.row(row))).chain(self.leaving.iter().map(|mine| self.leaving(mine))).chain(away).collect()
+        above.into_iter().chain(self.told()).chain(self.leaving.iter().map(|mine| self.leaving(mine))).chain(away).collect()
     }
 
     /// Whose conversation it is, where it stands, and on a computer the other places.
@@ -444,6 +652,7 @@ impl Conversation {
         match self.over {
             Over::Nothing => Vec::new(),
             Over::Work(at) => std::iter::once(title(language.work())).chain(self.work(at)).collect(),
+            Over::Picture(at, place) => self.large(at, place),
             Over::More => std::iter::once(title(language.more())).chain(self.more()).collect(),
             Over::Agents => {
                 let list = match &self.crew {
@@ -514,7 +723,7 @@ impl Conversation {
                     let line = if says.is_empty() { kind.to_owned() } else { format!("{kind} · {says}") };
                     Some(block(Look::Step).key(format!("step-{}", item.id)).with(block(Look::StepHour).with(words(hour(item.at, self.facts.clock)))).with(block(Look::StepWords).with(words(line))))
                 }
-                ItemKind::Said | ItemKind::Final => Some(block(Look::Said).key(format!("step-{}", item.id)).all(prose::read(&item.text, false)).all(self.shelf(&item.media))),
+                ItemKind::Said | ItemKind::Final => Some(block(Look::Said).key(format!("step-{}", item.id)).all(prose::read(&item.text, false)).all(self.shelf(item))),
                 _ => None,
             })
             .collect();
@@ -538,7 +747,52 @@ impl Conversation {
                 .all(about.map(|says| block(Look::FileSize).with(words(says)).into()))
                 .with(Node::Sign(Sign::Close, Look::SmallSign))
         };
-        self.joined.iter().map(one).collect()
+        // The question his words answer, over the box they are written in.
+        let own = self.own.as_ref().and_then(|own| self.asks.iter().find(|one| one.id == *own)).map(|asks| {
+            block(Look::FileKey)
+                .key("own")
+                .press(Press::Own(asks.id.clone()))
+                .named(language.own_not())
+                .with(block(Look::FileSize).with(words(language.answers())))
+                .with(block(Look::FileName).with(words(asks.text.lines().next().unwrap_or_default())))
+                .with(Node::Sign(Sign::Close, Look::SmallSign))
+        });
+        let voice = match self.voice {
+            Voice::Quiet | Voice::Heard => None,
+            Voice::Writes => Some(block(Look::Quiet).key("voice").with(words(language.voice_writes()))),
+            Voice::Failed => Some(block(Look::Again).key("voice").press(Press::Speak).with(words(language.voice_failed()))),
+            Voice::Refused => Some(block(Look::Quiet).key("voice").with(words(language.voice_refused()))),
+        };
+        own.into_iter().chain(voice).chain(self.joined.iter().map(one)).collect()
+    }
+
+    /// The box's own line.
+    fn keys(&self) -> Vec<Block> {
+        let (facts, language) = (&self.facts, self.language());
+        let key = |name: &str, on: bool, press: Press, says: &'static str, sign: Sign| {
+            let key = block(if on { Look::BoxKey } else { Look::BoxKeyOff }).key(name).named(says).with(Node::Sign(sign, Look::SendSign));
+            if on { key.press(press) } else { key }
+        };
+        let pc = block(Look::BoxPc).key("pc").all((!facts.pc.is_empty()).then(|| block(if facts.pc_off { Look::DotOff } else { Look::Dot }).into())).with(block(Look::BoxPcName).with(words(&facts.pc)));
+        [pc, key("last", self.far, Press::Last, language.last_line(), Sign::Last), key("before", self.more_above, Press::Before, language.message_before(), Sign::Before)]
+            .into_iter()
+            .chain(facts.runs.then(|| block(Look::SendKey).key("stop").press(Press::Stop).named(language.stop()).with(Node::Sign(Sign::Stop, Look::SendSign))))
+            .collect()
+    }
+
+    fn mic(&self) -> Vec<Block> {
+        let (look, says) = if self.voice == Voice::Heard { (Look::BoxKeyLit, self.language().speak_end()) } else { (Look::BoxKey, self.language().speak()) };
+        vec![block(look).key("speak").press(Press::Speak).named(says).with(Node::Sign(if self.voice == Voice::Heard { Sign::Stop } else { Sign::Mic }, Look::SendSign))]
+    }
+
+    /// The row of his last message above the row `seen`; None: there is none among those read.
+    pub fn before(&self, seen: &str) -> Option<&str> {
+        let end = self.items.iter().position(|item| item.id == seen).or_else(|| {
+            // A line of work is named by the line it led to.
+            let of = seen.strip_prefix("work-")?;
+            self.items.iter().position(|item| item.id == of)
+        }).unwrap_or(self.items.len());
+        self.items[..end].iter().rev().find(|item| item.kind == ItemKind::Sent).map(|item| item.id.as_str())
     }
 
     /// `part` as it stands: its blocks, each with a key.
@@ -549,6 +803,10 @@ impl Conversation {
             Part::Over => self.over(),
             Part::Joined => self.joining(),
             Part::Bar => self.bar(),
+            Part::Keys if self.facts.read_only => Vec::new(),
+            Part::Mic if self.facts.read_only => Vec::new(),
+            Part::Keys => self.keys(),
+            Part::Mic => self.mic(),
         }
     }
 
@@ -558,10 +816,12 @@ impl Conversation {
         if self.facts.read_only {
             return block(Look::Quiet).with(words(language.read_only()));
         }
-        block(Look::Box)
+        let line = block(Look::BoxLine)
             .with(block(Look::AttachKey).press(Press::Attach).named(language.attach()).with(Node::Sign(Sign::Attach, Look::SendSign)))
             .with(Node::Field(Field { look: Look::Field, hint: language.ask().replace("{}", MAIN) }))
-            .with(block(Look::SendKey).press(Press::Send).named(language.send()).with(Node::Sign(Sign::Send, Look::SendSign)))
+            .with(block(Look::Plain).key("mic").all(self.mic().into_iter().map(Node::from)))
+            .with(block(Look::SendKey).press(Press::Send).named(language.send()).with(Node::Sign(Sign::Send, Look::SendSign)));
+        block(Look::Box).with(block(Look::BoxKeys).key("keys").all(self.keys().into_iter().map(Node::from))).with(line)
     }
 }
 

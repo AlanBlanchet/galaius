@@ -19,7 +19,7 @@ from galaius.licences.notices import Crates, Interpreter, Notices, PythonPackage
 from tests.support.paths import REPO
 
 #: Each native program we build: its workspace, its crate.
-PROGRAMS = {"galaius-front": "rust", "galaius-window": "rust/ui", "galaius-desktop": "rust/ui"}
+PROGRAMS = {"galaius-front": "rust", "galaius-window": "rust/ui", "galaius-desktop": "rust/ui", "galaius-page": "rust/ui"}
 
 
 def test_every_python_package_galaius_needs_on_this_system_has_its_notice() -> None:
@@ -43,6 +43,9 @@ def test_every_crate_in_a_native_program_has_its_notice(program: str) -> None:
         pytest.skip("the crates are not on this computer (cargo fetch --locked)")
     notices = Crates.notices(folder, program, None, "1.0.0", environment)
     assert notices.problems() == [] and len(notices.notices) > 5
+    held = {notice.name: notice for notice in notices.notices}
+    if program == "galaius-page":   # reads with someone else's crate, kept changed in this repository
+        assert held["pulldown-cmark"].texts and held["pulldown-cmark"].source.startswith("https://github.com/")
 
 
 def test_the_interpreters_licences_are_those_of_the_one_the_program_is_built_on() -> None:

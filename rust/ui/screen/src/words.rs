@@ -49,5 +49,24 @@ galaius_ui_core::words! {
         plan: "Plan", "Plan";
         thinking: "Réflexion", "Thinking";
         tool: "Outil", "Tool";
+        previous: "Précédente", "Previous";
+        next: "Suivante", "Next";
+        download: "Ouvrir le fichier", "Open the file";
+        last_line: "Aller à la dernière ligne", "Go to the last line";
+        message_before: "Votre message précédent", "Your message before";
+        stop: "Arrêter le travail", "Stop the work";
+        speak: "Dicter", "Dictate";
+        speak_end: "Finir de dicter", "Stop dictating";
+        voice_writes: "Votre voix s’écrit…", "Writing what you said…";
+        voice_failed: "Votre voix n’a pas été écrite. Réessayer", "What you said was not written. Try again";
+        voice_refused: "Le micro n’est pas autorisé ici", "The microphone is not allowed here";
+        question: "Une question pour vous", "A question for you";
+        advised: "Suggéré", "Suggested";
+        own_words: "Répondre avec mes mots", "Answer in my own words";
+        answers: "Votre réponse à :", "Your answer to:";
+        own_not: "Ne plus répondre à cette question", "Stop answering this question";
+        answered: "Votre réponse : {}", "Your answer: {}";
+        answer_not: "Votre réponse n’est pas partie. Réessayez.", "Your answer did not leave. Try again.";
+        answer_there: "Répondre sur sa page", "Answer on its page";
     }
 }
