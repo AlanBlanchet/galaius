@@ -575,7 +575,7 @@ def _open(run: reg.AgentRun) -> dict[str, float | None]:
     their sender."""
     since = handback_since()
     return {asker: at for asker, (at, message) in _ask_marks(run).items()
-            if live(asker) != run.run_id and (at is None or (told := _reported(run.run_id, to=asker, since=at)) is None or _went_on(run, told))
+            if live(asker) != run.run_id and (at is None or (told := _reported(run.run_id, to=asker, since=at)) is None or _went_on(run, told, to=asker))
             and not (at is not None and _asked_by_runtime(run, at))
             and not (at is not None and at < since and _answered_before(run, message, since))}
 
@@ -673,6 +673,9 @@ def _asked_by_runtime(run: reg.AgentRun, at: float) -> bool:
 #: What the message id of a hand-back opens on when it carries the report of a run one of whose agents still works
 #: (`handback._resume`): not its last word on what it was asked (`_went_on`).
 GOING_ON = "handback-going-"
+#: What the message id of a report its asker read inline opens on (`handback.collected`): read as it stood, its run's agents still at
+#: work or not.
+COLLECTED = "collected-"
 
 
 def _reported(run_id: str, *, to: str, since: float) -> tuple[float, str] | None:
@@ -688,23 +691,67 @@ def _reported(run_id: str, *, to: str, since: float) -> tuple[float, str] | None
     return max(told, default=None)
 
 
-def _went_on(run: reg.AgentRun, told: tuple[float, str]) -> bool:
-    """The report of `run` handed by `told` (`_reported`) was not its last word on that ask: it went while an agent `run` had asked
-    before still worked (`GOING_ON`), and that agent reported since. The turn that read that answer ends the same ask; without this,
-    what `run` concludes from it would reach nobody."""
+def _went_on(run: reg.AgentRun, told: tuple[float, str], *, to: str) -> bool:
+    """The report of `run` that run `to` was given by `told` (`_reported`) was not its last word on that ask: an agent of `run` still
+    worked then, and one reported since. The turn that read that answer ends the same ask; without this, what `run` concludes from
+    it would reach nobody. A hand-back says it went meanwhile (`GOING_ON`): any agent's report since then counts, one asked later too.
+    One read inline (`COLLECTED`) says nothing of it: the agent that reported since had to be at work then (`agent_reported_since`).
+    2026-12-31: a build lead's « your three rows are under way », read by its coordinator, closed that ask for good."""
     handed, message_id = told
-    if not message_id.startswith(GOING_ON) or (run.finished_at is not None and run.finished_at <= handed):
+    if run.finished_at is not None and run.finished_at <= handed:
         return False
+    if message_id.startswith(GOING_ON):
+        return bool(news(run, since=handed, to=to))
+    return message_id.startswith(COLLECTED) and agent_reported_since(run, handed)
+
+
+def news(run: reg.AgentRun, *, since: float, to: str) -> list[float]:
+    """When, after `since`, each report of an agent of `run` came to it: what it concludes from them is news for run `to`, whose own
+    report to it (each may ask the other) is none."""
+    asker = {to, *handled_by(to)}
+    return [event.at for event in _messages(run.run_id) if event.to_run == run.run_id and event.reports
+            and event.at is not None and event.at > since and not asker.issuperset(event.reports)]
+
+
+def agent_reported_since(run: reg.AgentRun, moment: float) -> bool:
+    """An agent `run` had asked before `moment`, whose report it did not have then, reported since."""
     said = _messages(run.run_id)
     given = [event for event in said if event.to_run == run.run_id and event.reports]
-    for agent_id in {agent_id for event in given if (event.at or 0.0) > handed for agent_id in event.reports}:
+    for agent_id in {agent_id for event in given if (event.at or 0.0) > moment for agent_id in event.reports}:
         asks = [event.at or 0.0 for event in said if event.to_run == agent_id and not event.fyi and not event.reports and (event.for_run or event.from_run) == run.run_id]
         if (agent := _get(agent_id)) is not None and run.run_id in agent.askers:
             asks.append(agent.started_at)
-        asked = max((at for at in asks if at <= handed), default=None)
-        if asked is not None and not any(agent_id in event.reports and asked <= (event.at or 0.0) <= handed for event in given):
+        asked = max((at for at in asks if at <= moment), default=None)
+        if asked is not None and not any(agent_id in event.reports and asked <= (event.at or 0.0) <= moment for event in given):
             return True
     return False
+
+
+def told_meanwhile(run: reg.AgentRun, asker: str) -> float | None:
+    """When run `asker` was last given a report of `run` on the ask still open that was not its last word on it (`_went_on`): what it
+    is told next begins after that. None: none was given on that ask."""
+    holder = live(asker)
+    asked = max((at for by, at in _asks(run).items() if at is not None and (by == asker or live(by) == holder)), default=None)
+    told = None if asked is None else _reported(run.run_id, to=asker, since=asked)
+    return told[0] if told is not None and _went_on(run, told, to=asker) else None
+
+
+def unanswered_since(run: reg.AgentRun, asker: str) -> float:
+    """From when run `asker` waits on what `run` says: the last report it was given while agents of `run` still worked (`GOING_ON`), else
+    its first ask since the last report it was given, else `run`'s own start when it was started for it."""
+    if (meanwhile := told_meanwhile(run, asker)) is not None:
+        return meanwhile
+    holders = {asker, *handled_by(asker)}
+    told = _reported(run.run_id, to=asker, since=0.0)
+    if told is not None and told[1].startswith(GOING_ON):
+        return told[0]
+    since = 0.0 if told is None else told[0]
+    asks = [event.at for event in _messages(run.run_id) if event.to_run == run.run_id and not event.fyi and not event.reports
+            and event.at is not None and event.at > since and (event.for_run or event.from_run) in holders]
+    if told is None and (run.parent_run_id in holders or holders.intersection(run.launched_for)):
+        asks.append(run.started_at)
+    asks.extend(at for by, at in _asks(run).items() if by in holders and at is not None and at > since)
+    return min(asks, default=since or run.started_at)
 
 
 def _undelivered(run_id: str) -> frozenset[str]:

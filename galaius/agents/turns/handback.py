@@ -117,6 +117,12 @@ class Report(BaseModel):
         report = cls.of(run, asker)
         if report.pending:
             return report
+        if (told := relations.told_meanwhile(run, asker)) is not None:
+            # Given a report on this ask already, while agents of `run` still worked: only the turns since, never again the words it read.
+            later = min((item.raw_index for item in agent_queue.items_seen(run.run_id)
+                         if item.raw_index is not None and item.started_at is not None and item.started_at > told), default=None)
+            said = None if later is None else relations.answer_of(run.run_id, askers=(asker,), start=later)
+            return report if said is None or not said.parts else report.model_copy(update={"parts": said.parts})
         read = relations.ask_lines(run)
         message = relations.ask_message(run, asker)
         start = 0 if message is None else next((line for line, said in read if said == message), None)
@@ -125,7 +131,9 @@ class Report(BaseModel):
             if asking is None or reg.same_conversation(run, asking):
                 return report
             return report.model_copy(update={"parts": (f"Its answer to your ask is not kept apart from its other work: read it with `galaius run {run.run_id[:8]}`.",)})
-        end = next((line for line, said in read if line > start and said != message), None)
+        # An agent asked before that next ask that reported after it: what `run` concludes from it is this answer too, never cut there.
+        asked = {event.event_id: event.at or 0.0 for event in relations._messages(run.run_id)}
+        end = next((line for line, said in read if line > start and said != message and not relations.agent_reported_since(run, asked[said])), None)
         if end is None:
             return report
         said = relations.answer_of(run.run_id, askers=(asker,), start=start, end=end)
@@ -287,6 +295,17 @@ class Asked(BaseModel):
             self._settle(run)
         return self._coming[run.run_id]
 
+    def goes_at(self, run: reg.AgentRun, asker_id: str) -> float | None:
+        """When ended `run`'s report goes to run `asker_id` though agents of `run` still work: `Config.agent_report_hold_minutes` after the
+        first of its agents' reports it read since `asker_id` waits on it (`relations.unanswered_since`), what it concluded from it being
+        news. None while `run` read none (its words only say the work was given), or while its own work goes on (a turn, a message
+        waiting for it, a cut it comes back from): its end is still to come. Owner 2026-12-20: a report never waits for the last agent.
+        2026-12-31: one was held 28 h by agents on other parts of the work, a reviewer's PASS in it."""
+        if _pending(run) or reg.self_resuming(run):
+            return None
+        first = min(relations.news(run, since=relations.unanswered_since(run, asker_id), to=asker_id), default=None)
+        return None if first is None else first + Config().agent_report_hold_minutes * 60
+
     def _settle(self, top: reg.AgentRun) -> None:
         """`coming` for `top` and every run below it, kept for the look. Down first, through the agents that still owe a
         run its report (`answering`; an ask answered long ago leads nowhere), each run's own state read once, never below
@@ -341,7 +360,9 @@ class Asked(BaseModel):
             seen.add(asker.run_id)
             agents = list(self.answering(asker.run_id, among=lambda run: run.finished_at is None or run.finished_at >= since))
             todo.extend((depth + 1, agent) for agent in agents)
-            if ended := [agent for agent in agents if agent.finished_at is not None and not self.coming(agent)]:
+            now = time.time()
+            if ended := [agent for agent in agents if agent.finished_at is not None
+                         and (not self.coming(agent) or ((goes := self.goes_at(agent, asker.run_id)) is not None and goes <= now))]:
                 found[asker.run_id] = depth, max(ended, key=lambda agent: agent.finished_at or 0.0).run_id
         return [run_id for _, run_id in sorted(found.values(), reverse=True)]
 
@@ -375,13 +396,13 @@ class Asked(BaseModel):
         for alias in (run_id, *self.took_over.get(run_id, ())):
             for run in (self.runs[agent_id] for agent_id in self.by_asker.get(alias, ()) if agent_id in above and agent_id in self.runs):
                 told = None if _pending(run) else relations._reported(run.run_id, to=run_id, since=0.0)
-                if told is not None and told[1].startswith(relations.GOING_ON) and self.rests(run):
+                if told is not None and told[1].startswith((relations.GOING_ON, relations.COLLECTED)) and self.rests(run):
                     found.append(run)
         return found
 
     def rests(self, run: reg.AgentRun) -> bool:
-        """An agent of ended `run` still to come (`coming`) will resume it, whether it holds its report meanwhile or not (`_apart`)."""
-        return any(self.coming(agent) for agent in self.answering(run.run_id))
+        """An agent of ended `run` still to come (`coming`, or with no record yet) will resume it, whether it holds its report meanwhile or not (`_apart`)."""
+        return bool(self.unstarted_of(run.run_id)) or any(self.coming(agent) for agent in self.answering(run.run_id))
 
     def _over(self, at_work: Collection[str]) -> set[str]:
         """The runs of `at_work`, those an agent with no record yet answers, and every run above them."""
@@ -501,7 +522,8 @@ def _resume(asker_id: str, *, overdue: bool = False) -> messaging.Delivery | Lat
     (`Later`), never for the last of them. One message per ended turn and newest report (its `message_id`), so every reader
     of the same ending queues it once. An agent still waiting on agents of its own, started or not, is not ended yet
     (`Asked.coming`): its interim words (« dispatched the tester; waiting ») would answer the ask (`owed`) and cost
-    `asker_id` a turn, its final report comes once they end. 2026-12-27: a director's two agents were in line, with no
+    `asker_id` a turn, its final report comes once they end; what it concluded from a report of theirs goes without the others
+    after a bounded wait (`Asked.goes_at`). 2026-12-27: a director's two agents were in line, with no
     record; its « RUNNING » was handed as its report, and its final one reached nobody.
     A hand-back queued earlier whose dispatcher never started is handed to one again (`_unstarted`), the refusal told when
     it still cannot start. `overdue`: never dropped as too old (`hand_back`), as one the person waits on (`_awaited`)."""
@@ -531,11 +553,13 @@ def _resume(asker_id: str, *, overdue: bool = False) -> messaging.Delivery | Lat
         if now < turn_end + GROUPED_SECONDS and any(_agents_answering(asker_id, asked, among=coming)):
             return Later(at=turn_end + GROUPED_SECONDS)
         agents = list(_agents_answering(asker_id, asked))
-        awaited = {run.run_id for run in agents if coming(run)}
+        held = {run.run_id: asked.goes_at(run, asker_id) for run in agents if coming(run)}
+        awaited = {run_id for run_id, at in held.items() if at is None or at > now}
     floor = relations.handback_since()
     ended = [run for run in agents if run.run_id not in awaited and run.finished_at is not None and run.finished_at >= floor]
     if not ended:
-        return None
+        due = min((at for at in held.values() if at is not None and at > now), default=None)
+        return None if due is None else Later(at=due)
     ended.sort(key=lambda run: run.finished_at or 0.0)
     # Nothing new for longer than a queued message waits (`Config.agent_message_expiry_hours`): an ended run is not woken for an
     # old message (`agent_queue.EXPIRED_ERROR`). 2026-12-01..07: 04e207c3's hand-back of 11-27 had expired, and each later look
@@ -1052,7 +1076,7 @@ def collected(asker: str | None, reports: Sequence[Report]) -> None:
     for report in reports:
         if report.pending or (run := reg.get_run(report.run_id)) is None or run.finished_at is None:
             continue
-        message_id = f"collected-{run.run_id}-{run.finished_at:.6f}"
+        message_id = f"{relations.COLLECTED}{run.run_id}-{run.finished_at:.6f}"
         if reg.message_for(asker, message_id) is None:
             reg.record_message_event(from_run=run.run_id, to_run=asker, text=report.section(), event_id=message_id,
                                      reports=(run.run_id,), fyi=True)
