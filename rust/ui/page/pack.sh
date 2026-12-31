@@ -18,6 +18,8 @@ target=$(cargo metadata --format-version 1 --no-deps | node -pe 'JSON.parse(requ
 mkdir -p "$out"
 rm -f "$out"/{galaius-page,page.js,page.js.br,page_bg.wasm,page_bg.wasm.br,worker.js,letters.woff2}
 
+node --test "$here/kept.test.mjs" >&2
+
 # shellcheck disable=SC2086
 RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Zunstable-options -Cpanic=immediate-abort -Zfmt-debug=none -Zlocation-detail=none" \
   cargo build ${CARGO_ARGS:-} --locked -p galaius-page --lib --profile page --target wasm32-unknown-unknown \

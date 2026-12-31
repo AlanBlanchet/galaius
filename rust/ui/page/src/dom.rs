@@ -7,7 +7,7 @@ use futures_util::FutureExt as _;
 use galaius_screen::conversation::{Conversation, Facts, Over, Part};
 use galaius_screen::node::{Block, Press};
 use galaius_screen::talk::{Place, Talk};
-use galaius_ui_core::platform::{Clock, Here, Pending};
+use galaius_ui_core::platform::{Clock, Here, Pending, KEPT_PAGES};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{Document, Element, Event, HtmlInputElement, HtmlTextAreaElement, KeyboardEvent, Storage};
@@ -50,14 +50,14 @@ impl Clock for Timer {
 /// and the focus stay.
 fn settle(held: &Element, rows: &[Block]) {
     let mut next = held.first_element_child();
-    for row in rows {
-        let key = row.key.as_deref().unwrap_or_default();
+    let names: Vec<String> = rows.iter().map(|row| row.key.as_deref().map(crate::html::id).unwrap_or_default()).collect();
+    for (row, name) in rows.iter().zip(&names) {
         // A row gone: those between the last one settled and this one.
-        while let Some(old) = next.clone().filter(|old| old.id() != key && !rows.iter().any(|one| one.key.as_deref() == Some(&old.id()))) {
+        while let Some(old) = next.clone().filter(|old| old.id() != *name && !names.contains(&old.id())) {
             next = old.next_element_sibling();
             old.remove();
         }
-        match next.clone().filter(|old| old.id() == key) {
+        match next.clone().filter(|old| old.id() == *name) {
             Some(old) => {
                 next = old.next_element_sibling();
                 if old.get_attribute("data-v").as_deref() != Some(&crate::html::shown(row)) {
@@ -91,9 +91,9 @@ impl Tab {
         let Some(scroll) = by_id("scroll") else { return };
         let top = scroll.get_bounding_client_rect().top();
         let read = (scroll.scroll_top() < -END).then(|| (0..held.children().length()).filter_map(|at| held.children().item(at)).find(|row| row.get_bounding_client_rect().bottom() > top)).flatten();
-        let (key, stood) = read.map(|row| (row.id(), row.get_bounding_client_rect().top())).unwrap_or_default();
+        let (name, stood) = read.map(|row| (row.id(), row.get_bounding_client_rect().top())).unwrap_or_default();
         settle(held, blocks);
-        if let Some(row) = by_id(&key) {
+        if let Some(row) = Some(name).filter(|name| !name.is_empty()).and_then(|name| by_id(&name)) {
             let moved = row.get_bounding_client_rect().top() - stood;
             if moved.abs() >= 1.0 {
                 scroll.set_scroll_top(scroll.scroll_top() + moved.round() as i32);
@@ -170,7 +170,7 @@ impl Place for Tab {
     fn gone(&self) {
         let _ = by_id("rows").map(|rows| rows.set_inner_html(""));
         let _ = web_sys::window().map(|window| {
-            let kept = window.caches().map(|kept| kept.delete("galaius-pages"));
+            let kept = window.caches().map(|kept| kept.delete(KEPT_PAGES));
             let today = self.today.clone();
             spawn_local(async move {
                 if let Ok(kept) = kept {

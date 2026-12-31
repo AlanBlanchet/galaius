@@ -17,7 +17,7 @@ use crate::words::{Language, Words as _};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Facts {
-    /// Where the app stands on its server: « » or « /plateform ».
+    /// Where the app stands on its server: « » or « /app ».
     pub root: String,
     /// The same conversation on the page this one takes the place of.
     pub today: String,

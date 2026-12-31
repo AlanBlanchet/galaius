@@ -5,6 +5,9 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 use crate::look::Look;
 use crate::node::{block, Block, Node, Role, Run};
 
+/// Blocks one inside another, at most: what an agent writes deeper stays words of the last one.
+const DEEP: usize = 64;
+
 /// What is open while the text is read: a block and the words gathered for it.
 #[derive(Default)]
 struct Open {
@@ -49,6 +52,7 @@ fn safe(address: &str) -> Option<String> {
 pub fn read(text: &str, keeps: bool) -> Vec<Node> {
     let mut open = vec![Open::default()];
     let (mut bold, mut slanted, mut struck, mut links, mut head) = (0, 0, 0, Vec::<Option<String>>::new(), false);
+    let mut deeper = 0;
     for event in Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS) {
         let mut say = |text: &str, code: bool, links: &[Option<String>]| {
             let run = Run { text: text.to_owned(), bold: bold > 0, slanted: slanted > 0, struck: struck > 0, code, link: links.last().cloned().flatten() };
@@ -75,6 +79,10 @@ pub fn read(text: &str, keeps: bool) -> Vec<Node> {
             Event::Start(tag) => {
                 head |= matches!(tag, Tag::TableHead);
                 if let Some(block) = opened(&tag, head) {
+                    if open.len() > DEEP {
+                        deeper += 1;
+                        continue;
+                    }
                     if let Some(top) = open.last_mut() {
                         top.settle();
                     }
@@ -84,7 +92,9 @@ pub fn read(text: &str, keeps: bool) -> Vec<Node> {
             Event::End(end) => {
                 head &= !matches!(end, TagEnd::TableHead);
                 let closes = matches!(end, TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::BlockQuote(_) | TagEnd::CodeBlock | TagEnd::List(_) | TagEnd::Item | TagEnd::Table | TagEnd::TableHead | TagEnd::TableRow | TagEnd::TableCell);
-                if closes && open.len() > 1 {
+                if closes && deeper > 0 {
+                    deeper -= 1;
+                } else if closes && open.len() > 1 {
                     if let Some(mut done) = open.pop() {
                         done.settle();
                         if let Some(top) = open.last_mut() {

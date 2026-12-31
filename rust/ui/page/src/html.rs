@@ -116,13 +116,18 @@ pub fn write(out: &mut String, node: &Node) {
     }
 }
 
+/// The page's name for the row of `key`: never one of its own parts', whatever a line is called.
+pub fn id(key: &str) -> String {
+    format!("r-{key}")
+}
+
 /// `marked`: with the number of what it shows, for the page to know it again.
 pub fn write_block(out: &mut String, block: &Block, marked: bool) {
     let name = element(block);
     out.extend(["<", name]);
     class(out, block.look);
     if let Some(key) = &block.key {
-        attribute(out, "id", key);
+        attribute(out, "id", &id(key));
     }
     if marked {
         attribute(out, "data-v", &shown(block));

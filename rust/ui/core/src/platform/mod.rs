@@ -19,6 +19,8 @@ mod native;
 pub mod saved;
 #[cfg(target_family = "wasm")]
 mod web;
+#[cfg(target_family = "wasm")]
+pub use web::KEPT_PAGES;
 
 #[cfg(not(target_family = "wasm"))]
 pub use crate::host::app as opener;

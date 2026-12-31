@@ -172,10 +172,11 @@ pub fn page(shown: &Conversation, files: &Files, answer: &Answer) -> String {
     // The app's own name of where it stands, read by every program of its pages.
     let mut out = format!(
         "<!doctype html><html lang={}><meta charset=utf-8><script nonce=\"{nonce}\" data-keep=\"{}\">{}</script>\
-         <meta name=viewport content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=app-base content=\"{root}\"><link rel=icon type=image/png href=\"{root}/icons/icon-192.png\"><title>{}</title>",
+         <meta name=viewport content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=app-base content=\"{root}\" data-back=\"{}\"><link rel=icon type=image/png href=\"{root}/icons/icon-192.png\"><title>{}</title>",
         if facts.english { "en" } else { "fr" },
         escaped(&answer.keep),
         script(include_str!("head.js")),
+        escaped(&facts.today),
         escaped(&facts.title),
     );
     if !files.letters.is_empty() {

@@ -25,7 +25,7 @@ fn nothing_written_by_a_person_or_an_agent_becomes_an_element() {
 fn a_press_is_a_key_and_a_row_carries_its_mark() {
     let row = block(Look::Row).key("k").with(block(Look::Work).press(Press::Work("k".into())).with(words("a & b")));
     let written = rows(std::slice::from_ref(&row));
-    assert_eq!(written, format!("<div class=l{} id=\"k\" data-v=\"{}\"><button class=l{} data-p=\"work k\"><span>a &amp; b</span></button></div>", Look::Row as usize, shown(&row), Look::Work as usize));
+    assert_eq!(written, format!("<div class=l{} id=\"r-k\" data-v=\"{}\"><button class=l{} data-p=\"work k\"><span>a &amp; b</span></button></div>", Look::Row as usize, shown(&row), Look::Work as usize));
     let mut bare = String::new();
     write_block(&mut bare, &block(Look::Plain), false);
     assert_eq!(bare, "<div></div>");

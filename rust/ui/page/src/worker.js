@@ -11,7 +11,8 @@ const file = async (address) => {
   const kept = await caches.match(address, { cacheName: FILES });
   if (kept) return kept;
   const got = await fetch(address), files = await caches.open(FILES);
-  if (got.ok) await files.put(address, got.clone());
+  // The sign-in page may answer in its place: only what the server says never changes is that file.
+  if (got.ok && /immutable/.test(got.headers.get("cache-control"))) await files.put(address, got.clone());
   for (const old of (await files.keys()).slice(0, -FILES_KEPT)) await files.delete(old);
   return got;
 };
@@ -19,8 +20,8 @@ const file = async (address) => {
 /** `asked`: the page's own request, so the browser follows where it is sent; else its address. */
 const asks = async (asked) => {
   const got = await fetch(asked, { credentials: "same-origin" });
-  // Signed out, or not his any more: what was kept goes.
-  if (got.type === "opaqueredirect" || got.redirected || [401, 403, 404].includes(got.status)) await (await caches.open(PAGES)).delete(keyOf(asked.url ?? asked));
+  // Signed out (a sign-in page answers in its place), or not his any more: what was kept goes. A server in trouble says nothing of it.
+  if (got.status < 500 && (got.redirected || !got.headers.get("x-galaius-keep"))) await (await caches.open(PAGES)).delete(keyOf(asked.url ?? asked));
   return got;
 };
 
@@ -39,7 +40,9 @@ const keeps = async (page, { tag, version }) => {
   if (!got.ok || got.redirected || !tag || got.headers.get("x-galaius-keep") !== tag) return;
   const text = await got.clone().text(), named = (name) => (text.match(new RegExp(`data-${name}="([^"]*)"`)) || [])[1];
   // The files first: a page kept opens with all it needs.
-  await Promise.all([named("script"), named("program"), ...[...text.matchAll(/href="([^"]+\.woff2)"/g)].map((found) => found[1])].filter(Boolean).map((name) => file(new URL(name, page.url).href)));
+  const files = [named("script"), named("program"), ...[...text.matchAll(/href="([^"]+\.woff2)"/g)].map((found) => found[1])].filter(Boolean).map((name) => new URL(name, page.url).href);
+  await Promise.all(files.map(file));
+  if ((await Promise.all(files.map((name) => caches.match(name, { cacheName: FILES })))).includes(undefined)) return;
   // He may have signed out since: asked before it is written, and after, so that a sign-out either finds it written and
   // deletes it, or is seen here.
   if (!(await still(page, tag))) return;

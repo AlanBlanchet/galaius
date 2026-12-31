@@ -11,6 +11,14 @@
     field.addEventListener("input", grow);
     field.addEventListener("written", grow);
   }
+  // He signed out, or someone else signed in, elsewhere: his words leave this page too.
+  const leavesHim = () => {
+    if (page.hidden || !keep || tag() === keep) return;
+    page.hidden = true;
+    caches.delete("galaius-pages").catch(() => {}).then(() => location.reload());
+  };
+  for (const [on, what] of [[window, "focus"], [window, "pageshow"], [document, "visibilitychange"]]) on.addEventListener(what, leavesHim);
+  setInterval(leavesHim, 2000);
   // What he presses before the program listens is pressed again once it does: the last press, or his message to send.
   let early = null;
   const presses = ({ target }) => { early = target.closest?.("[data-p]") ?? early; };
@@ -34,7 +42,7 @@
     if (keep && field?.value) try { localStorage.setItem(`galaius-draft ${keep} ${JSON.parse(facts).run}`, field.value); } catch {}
     const said = `galaius-lost ${version}`, again = !sessionStorage.getItem(said);
     sessionStorage.setItem(said, "1");
-    await caches.delete("galaius-pages").catch(() => {});
+    await Promise.all(["galaius-pages", "galaius-files"].map((kept) => caches.delete(kept))).catch(() => {});
     if (again) location.reload(); else location.replace(today);
   };
   const keeps = async () => {

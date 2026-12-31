@@ -23,9 +23,17 @@ fn window() -> Window {
     web_sys::window().expect("a browser tab has a window")
 }
 
-/// Where the app stands on its server, as a page the server wrote names it (« » at its top, « /app » below it).
+/// Where the pages a server wrote are kept on the device, for whoever is signed in alone.
+pub const KEPT_PAGES: &str = "galaius-pages";
+
+/// What a page the server wrote says of itself.
+fn said(name: &str) -> Option<String> {
+    window().document()?.query_selector("meta[name=app-base]").ok().flatten()?.get_attribute(name)
+}
+
+/// Where the app stands on its server (« » at its top, « /app » below it).
 fn base() -> Option<String> {
-    window().document()?.query_selector("meta[name=app-base]").ok().flatten()?.get_attribute("content")
+    said("content")
 }
 
 /// A page the server wrote keeps its own copy, for whoever is signed in alone: nothing is kept beside it.
@@ -130,13 +138,16 @@ impl Platform for Web {
         Some(Session::of_page(server))
     }
 
-    /// The page gives way to the server's sign-in page.
+    /// The page gives way to the server's sign-in page, at the place he was; what the device kept for him goes first.
     fn sign_in(&self, server: &Server, _: Theme, shown: impl Fn(&str) + Send + 'static) -> Pending<Result<Session, Error>> {
-        let page = format!("{}/", server.as_str());
+        let page = said("data-back").filter(|back| !back.is_empty()).unwrap_or_else(|| format!("{}/", server.as_str()));
         shown(&page);
-        let left = window().location().assign(&page);
+        let kept = window().caches().map(|kept| kept.delete(KEPT_PAGES));
         async move {
-            left?;
+            if let Ok(kept) = kept {
+                let _ = JsFuture::from(kept).await;
+            }
+            window().location().replace(&page)?;
             std::future::pending().await
         }
         .boxed_local()
