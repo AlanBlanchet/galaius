@@ -40,6 +40,7 @@ def _waits() -> None:
 def _keeps_the_interpreter_lock() -> None:
     """Native code that never lets the lock go (`PyDLL`): no other thread of this process runs meanwhile, the watch's own included."""
     ctypes.PyDLL("kernel32").Sleep(2000) if sys.platform == "win32" else ctypes.PyDLL(None).sleep(2)
+    time.sleep(0.3)   # the watch may not be the first thread the lock goes to: on Windows this one was back at the loop before it (CI, 2026-12-30, two pushes)
 
 
 @pytest.mark.asyncio

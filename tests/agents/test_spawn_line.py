@@ -1763,3 +1763,83 @@ def test_a_run_starts_the_agent_its_server_named_as_having_what_it_lacks(at_work
             line.enter(spawn)
         return
     assert line.enter(spawn).ahead is None and spawn.fresh
+
+
+def test_a_run_waiting_past_the_bound_starts_before_every_priority(at_work, started, monkeypatch):
+    """2026-12-31: four runs of one project waited up to 6.7 h while another's, serving asks repeated nine times, kept going ahead."""
+    line, items = _last(limit=1, projects=(), wait_max_minutes=45), {}
+    monkeypatch.setattr(spawn_line.agent_queue, "items_seen", lambda run_id: items.get(run_id, []))
+    shop, site = _conversation("shop"), _conversation("site")
+    busy = [at_work("busy", parent_run_id=shop), at_work("busy-too", parent_run_id=site)]
+    late, later = (line.enter(_of("/dev/site", parent=site)).run_id for _ in range(2))
+    ranks = {}
+
+    def raised() -> str:   # the shop's ask, repeated once more: a new run of it, ranked over all before
+        run_id = line.enter(_of("/dev/shop", parent=shop)).run_id
+        ranks[run_id] = {"rank": [9, len(ranks)]}
+        reg.shared_state_path(spawn_line.PRIORITY_STATE).write_text(json.dumps({"runs": ranks}))
+        return run_id
+
+    asked = [raised(), raised()]
+    _older(line, late, 44)
+    assert _queued(line) == [*reversed(asked), late, later], "under it, the ranks"
+    _older(line, late, 2)
+    asked.append(raised())
+    assert _queued(line) == [late, *reversed(asked), later]
+    _older(line, later, 60)
+    assert _queued(line) == [later, late, *reversed(asked)], "past it, the longest waiting first"
+    items["his"] = [SimpleNamespace(state="pending", sender=reg.PERSON_SENDER, message_id="m")]
+    with line.resuming(register_run(run_id="his", pid=None, cwd="/dev/shop")) as admitted:
+        assert not admitted
+    assert _queued(line)[:3] == ["his", later, late], "a turn his own message opens goes before all"
+    line.leave("his")
+    for one in busy:
+        _free(one)
+    assert line._turn(asked[-1]) == "wait" and line._turn(later).state == "starting"
+
+
+def test_a_project_that_goes_last_waits_no_longer_than_the_bound(at_work, started):
+    line = _last(limit=1, wait_max_minutes=45, last_max_minutes=120)
+    at_work("busy")
+    build, shop = line.enter(_of("/dev/platform", parent="ended")).run_id, line.enter(_of("/dev/shop", parent="ended")).run_id
+    assert _queued(line) == [shop, build]
+    _older(line, build, 46)
+    assert _queued(line) == [build, shop]
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["a spawn", "a resumed turn"])
+def test_a_run_an_older_galaius_put_in_line_is_bounded_from_its_holders_next_look(at_work, started, resumed):
+    """Ahead before that, it would wait on the head its holder sees, which waits on it."""
+    line = _last(limit=1, projects=(), wait_max_minutes=45)
+    at_work("busy")
+    first = line.enter(_of("/dev/shop", parent="ended")).run_id
+    run = register_run(run_id="late", pid=None, cwd="/dev/site") if resumed else None
+
+    def look() -> str:
+        if run is None:
+            return line._turn(late)
+        with line.resuming(run) as admitted:
+            return "starting" if admitted else "wait"
+
+    late = "late" if run is not None else line.enter(_of("/dev/site", parent="ended")).run_id
+    assert look() == "wait"
+    with line._places() as places:
+        places[:] = [place.model_copy(update={"asked_at": place.asked_at - 7200 * (place.run_id == late), "knows_bound": False}) for place in places]
+    assert _queued(line) == [first, late]
+    assert look() == "wait"
+    assert _queued(line) == [late, first]
+
+
+def test_a_start_that_can_never_be_leaves_the_line_once_its_asker_is_told(at_work, started, monkeypatch):
+    """2026-12-30: a second legal director of one project was refused, its asker told; it stood in the line for the day after."""
+    sent, now = [], time.time()
+    monkeypatch.setattr(spawn_line.messaging, "deliver_message", lambda run_id, message, **rest: sent.append(run_id) or SimpleNamespace(state="queued"))
+    at_work("lead")
+    line = _last(limit=1)
+    asked = line.enter(_spawn("lead")).run_id
+    with line._places() as places:
+        places[0] = places[0].model_copy(update={"state": "failed", "said": "one run per project", "lost": True, "asked_at": now - 7200})
+    line.report_lost()
+    assert sent == ["lead"] and line.describe(asked).startswith("not started: one run per project"), "readable a moment more, by who waits on it"
+    monkeypatch.setattr(spawn_line.time, "time", lambda: now + spawn_line.TOLD_KEPT_SECONDS + 60)
+    assert line._places_seen() == []
