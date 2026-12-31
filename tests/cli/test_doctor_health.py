@@ -5,6 +5,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -279,7 +280,7 @@ def test_ci_with_no_gh_or_no_repository_is_skipped_with_the_reason() -> None:
 
 def test_the_look_bounds_a_slow_area_and_turns_a_crashed_one_into_a_finding(monkeypatch) -> None:
     quiet = lambda *_a, **_k: Check(area="x")  # noqa: E731
-    for name in ("app", "units", "agents", "ci", "efficiency"):
+    for name in ("app", "units", "agents", "ci", "efficiency", "files"):
         monkeypatch.setattr(health, name, quiet)
     monkeypatch.setattr(health, "limits", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
     monkeypatch.setattr(health, "link", lambda *_a: time.sleep(2) or Check(area="link"))
@@ -316,3 +317,18 @@ def test_a_healthy_look_exits_zero(monkeypatch, capsys) -> None:
         doctor_cli.doctor()
     assert stopped.value.code == 0
     assert "0 findings" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("ceiling", "found"), [(1.0, 0), (1e-9, 1)], ids=["room left", "full"])
+def test_the_files_agents_made_are_weighed_against_their_ceiling_and_never_erased(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ceiling: float, found: int) -> None:
+    """2026-12-31: pictures agents drew were let go after a day and a half; each is kept as its run's own file now, up to a ceiling that says when it is met."""
+    from galaius.agents.registry import RunFiles
+
+    monkeypatch.setenv("GALAIUS_AGENTS_DIR", str(tmp_path))
+    monkeypatch.setattr("galaius.config.settings.Config", lambda: SimpleNamespace(agent_made_files_max_gb=ceiling))
+    run = "11111111-2222-4333-8444-555555555555"
+    key = RunFiles.keep(run, b"\x89PNG\r\n\x1a\n and more", ".png")
+    (tmp_path / f"{run}.jsonl").write_text("not a file it made")
+    check = health.files()
+    assert RunFiles.weigh() == 17 and len(check.findings) == found and "made" in check.facts
+    assert RunFiles.holds(run, key)

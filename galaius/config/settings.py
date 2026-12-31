@@ -506,6 +506,9 @@ class Config(BaseSettings):
     agent_record_recall: RecordRecall = Field(default_factory=lambda: RecordRecall())
     # What a coordinator's card reads at the turn his words start (`galaius.agents.turns.facts`).
     agent_turn_facts: TurnFacts = Field(default_factory=lambda: TurnFacts())
+    # Gigabytes the files runs made may weigh together beside their records (`registry.RunFiles`). Past it a picture found in a run's work
+    # after it ended is not kept (`RunFiles.weigh`); what an agent hands its person always is. Nothing is erased for room: `galaius doctor` says it.
+    agent_made_files_max_gb: Annotated[float, Field(gt=0)] = 20.0
     # How long a run may wait in the spawn line, held by a pause (memory, usage limit), before the run that asked it is told once,
     # with the holders named (`galaius.agents.spawn_line.SpawnLine.report_slow`).
     agent_pause_notice_minutes: Annotated[float, Field(gt=0)] = 10.0
