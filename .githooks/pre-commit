@@ -25,6 +25,12 @@ if [ -n "$ext" ] && [ "$py" != "$ext" ]; then
     exit 1
 fi
 
+# 1b) A name Windows does not have (`os.O_CLOEXEC`), in a module Windows runs: no test on this computer can meet it.
+_names="$({ git diff --cached --name-only --diff-filter=d | grep -E '^galaius/.*\.py$' || true; } | xargs -r python3 "$(dirname "$0")/windows_names.py")" || {
+    printf '[hook] FAIL: %s\n' "$_names"
+    exit 1
+}
+
 # git runs hooks with a minimal PATH (the login shell — incl. nvm's shims — isn't sourced), which
 # is why node/npm/npx/json2ts were "not found" here. Load the user's nvm default the same way an
 # interactive shell would, so the node steps below behave identically. Returns non-zero (handled

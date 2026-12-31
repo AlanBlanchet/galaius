@@ -23,6 +23,8 @@ done
 # shellcheck disable=SC2068
 changed="$(git log --name-only --diff-filter=d --format= $@ -- '*.py' | sort -u)"
 [ -n "$(git log --name-only --format= $@ | sort -u)" ] || exit 0
+# Before any test: a name Windows' own `os`, `signal` or `socket` lacks, which no test here can meet (2026-12-31: main red twice).
+windows="$({ printf '%s\n' "$changed" | grep -E '^galaius/.*\.py$' || true; } | xargs -r python3 "$(dirname "$0")/windows_names.py")" || { printf 'pre-push: %s\n' "$windows" >&2; exit 1; }
 # The repository's own rules (folder size, file and module names, source text, topology) are checked by GitHub on every push whatever it changes: a push that
 # adds a file past a folder's limit changes no module a test names, and went red there (2026-11-23: galaius/agents held 21 files). They run here every
 # time, but test_workplace_motion (a browser, ~100 s), which stays an affected test.
