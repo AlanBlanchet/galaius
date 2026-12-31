@@ -2,7 +2,7 @@
 //! step, its agents, what is seldom asked.
 
 use galaius_ui_core::api::{Attached, ItemKind, Media, MediaKind, RunState, Stage, StepRead, StepText, TranscriptItem};
-use galaius_ui_core::client::Ask as _;
+use galaius_ui_core::client::{encode, Ask as _};
 use galaius_ui_core::lists::{Anchor, Choice};
 use galaius_ui_core::merge;
 use galaius_ui_core::stream::Update;
@@ -10,11 +10,13 @@ use galaius_ui_core::read::Read;
 use serde::Serialize;
 
 use crate::failure;
+use crate::frame::{self, Key, Ways};
 use crate::look::Look;
 use crate::node::{block, words, Block, Field, Node, Picture, Press, Role};
 use crate::prose;
 use crate::sign::Sign;
 use crate::step;
+use crate::when::hour;
 use crate::words::{Language, Words as _};
 
 /// What is known of it beside its lines. A page carries it from the server to its program.
@@ -125,6 +127,7 @@ pub struct Asks {
     /// The place in `answers` of the one its agent would take.
     pub advised: Option<usize>,
     pub own_words: bool,
+    pub read: bool,
     pub anchor: Option<Anchor>,
     /// The conversation it was asked in.
     pub conversation: Option<String>,
@@ -160,6 +163,11 @@ impl Facts {
 
     fn language(&self) -> Language {
         if self.english { Language::English } else { Language::French }
+    }
+
+    /// The list of all projects.
+    fn projects(&self) -> String {
+        format!("{}/#chat?project=*", self.root)
     }
 
     /// Another place of the app: his project's, or all of them.
@@ -279,6 +287,8 @@ pub enum Part {
     /// Inside the box: the keys over where he writes, and the microphone's.
     Keys,
     Mic,
+    /// The box itself, where it comes and goes with what he answers.
+    Dock,
 }
 
 impl Part {
@@ -292,6 +302,7 @@ impl Part {
             // As the page names a block of these keys (`dock`).
             Self::Keys => "r-keys",
             Self::Mic => "r-mic",
+            Self::Dock => "dock",
         }
     }
 }
@@ -313,6 +324,8 @@ pub struct Conversation {
     /// The questions that wait on him here, those he answered since it is open still among them; his answers; the question
     /// the box answers.
     pub asks: Vec<Asks>,
+    /// How many things wait on him, here and everywhere else.
+    pub waiting: usize,
     pub answers: Vec<Answering>,
     pub own: Option<String>,
     pub voice: Voice,
@@ -390,12 +403,6 @@ pub fn rows(items: &[TranscriptItem]) -> Vec<Row> {
     }
     rows.extend(work.map(|from| Row::Work(from, items.len())));
     rows
-}
-
-/// Hour and minute of `at` (s since the epoch) on a clock `minutes` from UTC.
-pub fn hour(at: f64, minutes: i32) -> String {
-    let day = (at as i64 + i64::from(minutes) * 60).rem_euclid(86_400);
-    format!("{:02}:{:02}", day / 3600, day / 60 % 60)
 }
 
 impl Conversation {
@@ -504,8 +511,9 @@ impl Conversation {
     pub fn waits(&mut self, read: Waits) {
         let bare = |run: &str| run.split('@').next().unwrap_or_default().to_owned();
         let mine = [bare(&self.facts.run), bare(&self.facts.address)];
-        let mut asks: Vec<Asks> = read.items.into_iter().filter(|one| one.kind == "question" && one.what != "failure" && one.conversation.as_deref().is_some_and(|run| mine.contains(&bare(run)))).collect();
         let answered = |id: &str| self.answers.iter().any(|mine| mine.id == id && mine.stands != Stands::Failed);
+        self.waiting = read.items.iter().filter(|one| !one.read && one.what != "news" && !answered(&one.id)).count();
+        let mut asks: Vec<Asks> = read.items.into_iter().filter(|one| one.kind == "question" && one.what != "failure" && one.conversation.as_deref().is_some_and(|run| mine.contains(&bare(run)))).collect();
         for old in std::mem::take(&mut self.asks) {
             if answered(&old.id) && !asks.iter().any(|one| one.id == old.id) {
                 asks.push(old);
@@ -909,42 +917,29 @@ impl Conversation {
         let (facts, language) = (&self.facts, self.language());
         let name = facts.project.as_ref().map(|project| project.name.as_str()).filter(|name| !name.is_empty()).unwrap_or(&facts.title);
         let state = facts.works.then(|| block(Look::HeadState).with(Node::Sign(Sign::Working, Look::WorkingSign)).with(words(language.at_work())).into());
-        let all = format!("{}/#chat?project=*", facts.root);
-        block(Look::Head)
-            .key("line")
-            .with(self.back(Look::HeadBack).named(language.back()).with(Node::Sign(Sign::Back, Look::KeySign)))
-            .with(block(Look::HeadName).goes(all).named(language.projects()).with(block(Look::HeadWords).with(words(name))).with(Node::Sign(Sign::Down, Look::SmallSign)))
-            .all(state)
-            .all(self.places().into_iter().filter(|place| place.0 != Sign::Inbox).map(|(sign, says, count, lit, key)| {
-                Block { look: if lit { Look::HeadKeyLit } else { Look::HeadKey }, ..key }.with(Node::Sign(sign, Look::KeySign)).with(words(says)).all(counted(count)).into()
-            }))
+        frame::head(language, name, state, Ways { back: self.back(), projects: facts.projects() }, self.places())
     }
 
     /// One level up.
-    fn back(&self, look: Look) -> Block {
-        if self.over == Over::Nothing { block(look).goes(format!("{}/#chat?project=*", self.facts.root)) } else { block(look).press(Press::Shut) }
+    fn back(&self) -> Block {
+        if self.over == Over::Nothing { Block::default().goes(self.facts.projects()) } else { Block::default().press(Press::Shut) }
     }
 
-    /// The places one press away: sign, word, how many, whether it is the one shown, and what a press does.
-    fn places(&self) -> [(Sign, &'static str, usize, bool, Block); 4] {
+    fn places(&self) -> [Key; 4] {
         let (facts, language) = (&self.facts, self.language());
+        let from = encode(&facts.address);
+        let board = facts.project.as_ref().map_or_else(|| facts.projects(), |project| format!("{}/b/{}?c={from}", facts.root, encode(&project.id)));
         let opens = |over: Over, press: Press| Block::default().press(if self.over == over { Press::Shut } else { press });
         [
-            (Sign::Agent, language.agents(), facts.at_work, self.over == Over::Agents, opens(Over::Agents, Press::Agents)),
-            (Sign::Inbox, language.for_you(), 0, false, Block::default().goes(format!("{}/#chat?project=*&news=1", facts.root))),
-            (Sign::Board, language.board(), 0, false, Block::default().goes(format!("{}&board=1", facts.today))),
-            (Sign::Dots, language.more(), 0, self.over == Over::More, opens(Over::More, Press::More)),
+            Key { sign: Sign::Agent, says: language.agents(), count: facts.at_work, lit: self.over == Over::Agents, on: opens(Over::Agents, Press::Agents) },
+            Key { sign: Sign::Inbox, says: language.for_you(), count: self.waiting, lit: false, on: Block::default().goes(format!("{}/y/all?c={from}", facts.root)) },
+            Key { sign: Sign::Board, says: language.board(), count: 0, lit: false, on: Block::default().goes(board) },
+            Key { sign: Sign::Dots, says: language.more(), count: 0, lit: self.over == Over::More, on: opens(Over::More, Press::More) },
         ]
     }
 
-    /// The keys at the bottom of a phone, always there.
     fn bar(&self) -> Vec<Block> {
-        let back = self.back(Look::BarKey).key("bar-0").with(block(Look::BarSigns).with(Node::Sign(Sign::Back, Look::KeySign))).with(words(self.language().back()));
-        let mut bar = vec![back];
-        for (at, (sign, says, count, lit, key)) in self.places().into_iter().enumerate() {
-            bar.push(Block { look: if lit { Look::BarKeyLit } else { Look::BarKey }, ..key }.key(format!("bar-{}", at + 1)).with(block(Look::BarSigns).with(Node::Sign(sign, Look::KeySign)).all(counted(count))).with(words(says)));
-        }
-        bar
+        frame::bar(self.language(), self.back(), self.places())
     }
 
     fn over(&self) -> Vec<Block> {
@@ -959,7 +954,7 @@ impl Conversation {
             Over::Work(at) => titled(language.work(), self.work(at)),
             Over::Picture(at, place) => self.large(at, place),
             Over::Line(..) => self.whole(),
-            Over::More => titled(language.more(), self.more()),
+            Over::More => titled(language.more(), frame::more(language, self.facts.project.as_ref().map(|_| |more: &str| self.facts.place(more)), &self.facts.today)),
             Over::Agents => {
                 let list = match &self.crew {
                     Crew::Unread => vec![quiet(language.agents_come())],
@@ -1001,22 +996,6 @@ impl Conversation {
                 "" => says.to_owned(),
                 does => format!("{says} · {does}"),
             }))))
-    }
-
-    /// What is seldom asked, each on the page that has it.
-    fn more(&self) -> Vec<Block> {
-        let (facts, language) = (&self.facts, self.language());
-        let mut places = Vec::new();
-        if facts.project.is_some() {
-            for (says, more) in [(language.meeting(), "&meet=1"), (language.files(), "&files="), (language.team(), "&team=1"), (language.settings(), "&settings=1")] {
-                places.push((says, facts.place(more)));
-            }
-        }
-        places.push((language.usual(), facts.today.clone()));
-        let line = |(at, (says, address)): (usize, (&str, String))| {
-            block(Look::ListKey).key(format!("more-{at}")).goes(address).with(block(Look::ListWords).with(block(Look::ListName).with(words(says)))).with(Node::Sign(Sign::More, Look::MoreSign))
-        };
-        places.into_iter().enumerate().map(line).collect()
     }
 
     /// The work asked at `at`, step by step. The agents it called stand in their own list, never here.
@@ -1211,6 +1190,7 @@ impl Conversation {
             Part::Bar => self.bar(),
             Part::Keys if self.facts.read_only => Vec::new(),
             Part::Mic if self.facts.read_only => Vec::new(),
+            Part::Dock => Vec::new(),
             Part::Keys => self.keys(),
             Part::Mic => self.mic(),
         }
@@ -1234,10 +1214,6 @@ impl Conversation {
             .with(block(Look::SendKey).press(Press::Send).named(language.send()).with(Node::Sign(Sign::Send, Look::SendSign)));
         block(Look::Box).with(block(Look::BoxKeys).key("keys").all(self.keys().into_iter().map(Node::from))).with(line)
     }
-}
-
-fn counted(count: usize) -> Option<Node> {
-    (count > 0).then(|| block(Look::Count).with(words(count.to_string())).into())
 }
 
 fn rank(stands: Option<RunState>) -> u8 {

@@ -45,6 +45,14 @@ pub enum Press {
     /// box answers it until he changes his mind.
     Answer(String, String),
     Own(String),
+    /// A card of a list, whole, by its id; a column shown whole, by its place; the times he asked it before.
+    Open(String),
+    Whole(String),
+    Past,
+    /// The answer that has not left yet, taken back; his reply that waits for his next message, written again or taken back.
+    Undo(String),
+    Change,
+    Drop(String),
 }
 
 impl Press {
@@ -73,6 +81,12 @@ impl Press {
             Self::Attach => ("attach", ""),
             Self::Send => ("send", ""),
             Self::Own(id) => ("own", id.as_str()),
+            Self::Open(id) => ("open", id.as_str()),
+            Self::Whole(at) => ("whole", at.as_str()),
+            Self::Past => ("past", ""),
+            Self::Undo(id) => ("undo", id.as_str()),
+            Self::Change => ("change", ""),
+            Self::Drop(id) => ("drop", id.as_str()),
         };
         [word, key].join(" ")
     }
@@ -102,6 +116,12 @@ impl Press {
             "attach" => Self::Attach,
             "send" => Self::Send,
             "own" => Self::Own(key.into()),
+            "open" => Self::Open(key.into()),
+            "whole" => Self::Whole(key.into()),
+            "past" => Self::Past,
+            "undo" => Self::Undo(key.into()),
+            "change" => Self::Change,
+            "drop" => Self::Drop(key.into()),
             "answer" => key.split_once(' ').map(|(id, key)| Self::Answer(id.into(), key.into()))?,
             _ => return None,
         })
@@ -218,6 +238,12 @@ impl Block {
     pub fn all(mut self, kids: impl IntoIterator<Item = Node>) -> Self {
         self.kids.extend(kids);
         self
+    }
+
+    /// Whether each thing in it is known by a name of its own: it is changed one by one, never drawn whole again, so a
+    /// column stays where he scrolled it.
+    pub fn opens(&self) -> bool {
+        self.key.is_some() && self.press.is_none() && self.goes.is_none() && !self.kids.is_empty() && self.kids.iter().all(|kid| matches!(kid, Node::Block(kid) if kid.key.is_some()))
     }
 
     /// What it shows, in one number: the same on every computer and build that describe it alike (FNV-1a), so a page drawn

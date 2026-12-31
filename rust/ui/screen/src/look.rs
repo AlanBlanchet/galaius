@@ -29,6 +29,7 @@ colours! {
     Faint 0xe6_e8_f5 0x0e_08_18;
     Line 0xd9_dc_ee 0x3b_2e_52;
     Bad 0xb8_0f_43 0xff_86_a3;
+    Inset 0xf3_f4_fa 0x19_11_27;
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -88,11 +89,18 @@ pub struct Style {
     pub only: Option<bool>,
     /// A picture as large as its room, all of it seen.
     pub whole: bool,
+    /// A band as wide as its room, this high.
+    pub band: Option<f32>,
+    /// Higher than its room, it scrolls alone.
+    pub scrolls: bool,
+    /// One of the columns of a line that slides: on a phone most of its room, the next one at its edge; else as wide as the
+    /// others.
+    pub column: bool,
 }
 
 const PLAIN: Style = Style {
     along: Along::Down, place: Place::Fill, gap: 0.0, pad: [0.0; 4], out: [0.0; 4], ground: None, ink: None, edge: None, round: [0.0; 4], letters: (0.0, 0.0, 0),
-    grows: false, ends: false, widest: None, share: None, side: None, least: None, mono: false, slides: false, turns: false, wraps: false, lines: 0, only: None, whole: false,
+    grows: false, ends: false, widest: None, share: None, side: None, least: None, mono: false, slides: false, turns: false, wraps: false, lines: 0, only: None, whole: false, band: None, scrolls: false, column: false,
 };
 
 /// As wide as this, a place is a computer's; under it, a phone's.
@@ -250,4 +258,50 @@ looks! {
     Large Style { whole: true, round: [14.0; 4], ..PLAIN };
     LargeKeys Style { along: Along::Across, place: Place::Middle, gap: 8.0, wraps: true, out: [12.0, 0.0, 0.0, 0.0], ..PLAIN };
     Answered Style { along: Along::Across, place: Place::Middle, gap: 8.0, letters: (15.0, 22.0, 600), least: Some(44.0), ..PLAIN };
+    /// A list of a project: its title, then a line of columns that fills the rest.
+    Board Style { pad: [16.0, 16.0, 16.0, 16.0], gap: 16.0, ..PLAIN }, wide Style { pad: [24.0, 32.0, 24.0, 32.0], gap: 24.0, ..PLAIN };
+    ListRows Style { pad: [16.0, 12.0, 24.0, 12.0], ..PLAIN }, wide Style { pad: [24.0, 24.0, 24.0, 24.0], widest: Some(717.0), ..PLAIN };
+    BoardHead Style { along: Along::Across, place: Place::Middle, gap: 16.0, wraps: true, ..PLAIN };
+    BoardTitle Style { along: Along::Flow, letters: (24.0, 32.0, 700), ..PLAIN };
+    BoardLeaves Style { along: Along::Across, place: Place::Middle, gap: 8.0, ink: Some(Colour::Accent), letters: (14.0, 20.0, 400), ..PLAIN };
+    Lanes Style { along: Along::Across, place: Place::Fill, gap: 24.0, grows: true, slides: true, ..PLAIN };
+    Lane Style { gap: 16.0, pad: [24.0, 24.0, 0.0, 24.0], round: [22.0; 4], ground: Some(Colour::Inset), column: true, ..PLAIN };
+    LaneHead Style { along: Along::Across, gap: 4.0, letters: (14.0, 20.0, 600), ..PLAIN };
+    LaneCount Style { ink: Some(Colour::Quiet), letters: (14.0, 20.0, 400), ..PLAIN };
+    LaneCards Style { gap: 16.0, pad: [0.0, 0.0, 24.0, 0.0], grows: true, scrolls: true, ..PLAIN };
+    LaneNone Style { ink: Some(Colour::Quiet), letters: (14.0, 20.0, 400), ..PLAIN };
+    LaneMore Style { along: Along::Across, place: Place::Middle, pad: [4.0, 8.0, 4.0, 8.0], letters: (14.0, 20.0, 600), least: Some(44.0), ..PLAIN };
+    /// A card: what it is, its title, what is said of it, what he replied, when.
+    Card Style { gap: 8.0, pad: [24.0; 4], round: [22.0; 4], ground: Some(Colour::Card), edge: Some(Colour::Line), letters: (14.0, 20.0, 400), ..PLAIN };
+    CardKind Style { along: Along::Across, place: Place::Middle, gap: 8.0, ink: Some(Colour::Accent), ..PLAIN };
+    CardTitle Style { along: Along::Flow, letters: (14.0, 20.0, 600), ..PLAIN };
+    CardSaid Style { along: Along::Flow, ..PLAIN };
+    CardReply Style { along: Along::Across, place: Place::Start, gap: 8.0, ink: Some(Colour::Accent), letters: (14.0, 20.0, 400), ..PLAIN };
+    CardFoot Style { along: Along::Across, place: Place::Start, gap: 8.0, ink: Some(Colour::Quiet), ..PLAIN };
+    /// The same with room for what may stop its agents: no card moves when it is said.
+    CardFootHeld Style { along: Along::Across, place: Place::Start, gap: 8.0, ink: Some(Colour::Quiet), least: Some(48.0), ..PLAIN };
+    CardWhen Style { along: Along::Flow, grows: true, ..PLAIN };
+    /// What is open over a list.
+    OpenHead Style { along: Along::Across, place: Place::Middle, gap: 8.0, pad: [8.0, 0.0, 0.0, 0.0], ink: Some(Colour::Quiet), letters: (14.0, 20.0, 400), widest: Some(MEASURE), ..PLAIN };
+    OpenTitle Style { along: Along::Flow, letters: (24.0, 30.0, 700), pad: [8.0, 0.0, 12.0, 0.0], widest: Some(MEASURE), ..PLAIN };
+    OpenSaid Style { pad: [0.0, 0.0, 12.0, 0.0], letters: (16.0, 25.0, 400), widest: Some(MEASURE), ..PLAIN };
+    OpenFile Style { pad: [0.0, 0.0, 12.0, 0.0], widest: Some(MEASURE), ..PLAIN };
+    HisSaid Style { gap: 8.0, pad: [16.0; 4], out: [0.0, 0.0, 12.0, 0.0], round: [22.0; 4], ground: Some(Colour::Faint), widest: Some(MEASURE), ..PLAIN };
+    HisWordsAt Style { gap: 12.0, letters: (16.0, 25.0, 400), ..PLAIN };
+    Replied Style { gap: 8.0, pad: [16.0; 4], out: [0.0, 0.0, 12.0, 0.0], round: [22.0; 4], ground: Some(Colour::Mine), widest: Some(MEASURE), ..PLAIN };
+    OpenKeys Style { along: Along::Across, place: Place::Middle, gap: 8.0, wraps: true, pad: [0.0, 0.0, 12.0, 0.0], ..PLAIN };
+    OpenKey Style { along: Along::Across, place: Place::Middle, pad: [4.0, 12.0, 4.0, 12.0], round: [14.0; 4], ground: Some(Colour::Card), edge: Some(Colour::Line), letters: (14.0, 20.0, 600), least: Some(44.0), ..PLAIN };
+    OpenKeyBare Style { along: Along::Across, place: Place::Middle, pad: [4.0, 12.0, 4.0, 12.0], round: [14.0; 4], letters: (14.0, 20.0, 600), least: Some(44.0), ..PLAIN };
+    DeleteKey Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], round: [14.0; 4], ink: Some(Colour::Quiet), least: Some(44.0), ends: true, ..PLAIN };
+    BoxSays Style { along: Along::Flow, ink: Some(Colour::Quiet), letters: (14.0, 20.0, 400), pad: [4.0, 12.0, 4.0, 12.0], ..PLAIN };
+    /// A thing that waits, in its list.
+    ItemCard Style { out: [16.0, 0.0, 0.0, 0.0], round: [22.0; 4], ground: Some(Colour::Card), edge: Some(Colour::Line), ..PLAIN };
+    ItemOpens Style { gap: 8.0, pad: [16.0, 16.0, 8.0, 16.0], ..PLAIN };
+    ItemPicture Style { band: Some(120.0), round: [14.0; 4], ground: Some(Colour::Faint), ..PLAIN };
+    ItemHead Style { along: Along::Across, place: Place::Middle, gap: 8.0, ink: Some(Colour::Quiet), letters: (14.0, 20.0, 400), widest: Some(MEASURE), ..PLAIN };
+    ItemWhose Style { along: Along::Flow, grows: true, lines: 1, ..PLAIN };
+    ItemWhen Style { along: Along::Flow, ..PLAIN };
+    ItemTitle Style { along: Along::Flow, letters: (16.0, 22.0, 600), ..PLAIN };
+    ItemLine Style { along: Along::Flow, letters: (14.0, 20.0, 400), lines: 2, ..PLAIN };
+    ItemKeys Style { along: Along::Across, place: Place::Middle, gap: 8.0, wraps: true, pad: [0.0, 16.0, 12.0, 16.0], ..PLAIN };
 }

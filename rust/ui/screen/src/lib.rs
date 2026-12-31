@@ -4,10 +4,16 @@
 
 pub mod conversation;
 pub mod failure;
+pub mod frame;
 pub mod look;
 pub mod node;
+pub mod places;
 pub mod prose;
 pub mod sign;
 mod step;
 pub mod talk;
+#[cfg(test)]
+mod tried;
+pub mod visit;
+pub mod when;
 pub mod words;

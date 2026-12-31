@@ -171,6 +171,17 @@ pub struct Waiting {
     /// What answers it: `act` (he does something), `choice`, `words`.
     #[serde(default)]
     pub expects: String,
+    /// The conversation it was said in, and the request of his it serves.
+    #[serde(default)]
+    pub conversation: Option<String>,
+    #[serde(default)]
+    pub ask: Option<String>,
+    /// It is a `draft` or a `signature`, on a card of its own.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// What its agent took in his place.
+    #[serde(default)]
+    pub decided: Option<String>,
 }
 
 /// The words of a short line, and the fewest that still say something.

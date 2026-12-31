@@ -1,10 +1,15 @@
 //! What a server says of a screen, and the page it is.
 
-use galaius_screen::conversation::{Conversation, Facts, Older, Over, Project, Record};
+use galaius_screen::conversation::{Conversation, Facts, Older, Over, Part, Project, Record};
+use galaius_screen::look::Look;
+use galaius_screen::places::told::{Cards, Replies};
+use galaius_screen::places::{List, Places, Spot};
 use galaius_ui_core::api::StreamPage;
+use galaius_ui_core::lists::WaitingPage;
 use galaius_ui_core::read::Read;
+use web_time::{SystemTime, UNIX_EPOCH};
 
-use crate::sheet::{page, Answer, Files};
+use crate::sheet::{page, Answer, Drawn, Files};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Undrawn {
@@ -35,13 +40,25 @@ struct Asked {
     page: Option<StreamPage>,
     /// Its record: read as far as it can be, a page never waits on it.
     row: serde_json::Value,
+    /// A list of a project: the conversation he came from, what is open over it, and each of its reads.
+    c: String,
+    card: String,
+    board: Option<Cards>,
+    waits: Option<WaitingPage>,
+    replies: Option<Replies>,
 }
 
 pub fn draw(asked: &[u8]) -> Result<String, Undrawn> {
     let asked: Asked = serde_json::from_slice(asked)?;
-    if asked.screen != "conversation" {
-        return Err(Undrawn::Unknown(asked.screen));
+    match asked.screen.as_str() {
+        "conversation" => Ok(conversation(asked)),
+        "board" => Ok(list(asked, List::Board)),
+        "waits" => Ok(list(asked, List::Waits)),
+        _ => Err(Undrawn::Unknown(asked.screen)),
     }
+}
+
+fn conversation(asked: Asked) -> String {
     let part = asked.page.as_ref().map(|page| page.run_id.clone()).filter(|run| !run.is_empty());
     let mut facts = Facts {
         root: asked.root,
@@ -63,7 +80,29 @@ pub fn draw(asked: &[u8]) -> Result<String, Undrawn> {
     });
     let over = asked.work.map_or(Over::Nothing, |at| Over::Work(at as i64));
     let shown = Conversation { facts, items, older, over, ..Conversation::default() };
-    Ok(page(&shown, &asked.files, &Answer { nonce: asked.nonce, keep: asked.keep }))
+    let facts = &shown.facts;
+    page(&Drawn {
+        english: facts.english, root: &facts.root, today: &facts.today, title: &facts.title, facts: serde_json::to_string(facts).unwrap_or_default(), rows: Look::Rows,
+        up: true, still: false, part: &|part: Part| shown.part(part), dock: Some(shown.dock()),
+    }, &asked.files, &Answer { nonce: asked.nonce, keep: asked.keep })
+}
+
+fn list(asked: Asked, list: List) -> String {
+    let spot = Spot { list, root: asked.root, today: asked.today, workspace: asked.workspace, project: asked.project, from: asked.c, english: asked.lang == "en", clock: asked.clock };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    let mut shown = Places { spot, now, open: Some(asked.card).filter(|card| !card.is_empty()), ..Places::default() };
+    shown.cards = asked.board.map(|board| board.asks);
+    if let Some(waits) = asked.waits {
+        shown.waits(waits.into());
+    }
+    if let Some(replies) = asked.replies {
+        (shown.replies, shown.dealt) = (replies.replies, replies.dealt);
+    }
+    let (spot, title) = (&shown.spot, shown.title());
+    page(&Drawn {
+        english: spot.english, root: &spot.root, today: &spot.today, title: &title, facts: serde_json::to_string(spot).unwrap_or_default(), rows: if shown.still() { Look::Board } else { Look::ListRows },
+        up: false, still: shown.still(), part: &|part: Part| shown.part(part), dock: None,
+    }, &asked.files, &Answer { nonce: asked.nonce, keep: asked.keep })
 }
 
 #[cfg(test)]

@@ -2411,6 +2411,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]
@@ -2441,6 +2442,7 @@ dependencies = [
 name = "galaius-screen"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "futures-util",
  "galaius-ui-core",
  "pulldown-cmark",

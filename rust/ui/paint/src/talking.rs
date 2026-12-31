@@ -127,7 +127,7 @@ impl Place for Desk {
     }
 
     /// A window has no address: what stands over it is drawn, and Escape leaves it.
-    fn stands(&self, _: Over) {}
+    fn stands(&self, _: &str) {}
 
     fn picks(&self) -> Pending<Vec<(String, Vec<u8>)>> {
         let (says, said) = oneshot::channel();
