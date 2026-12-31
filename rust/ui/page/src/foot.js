@@ -60,6 +60,27 @@
     // Kept only as the one who is signed in now.
     active.postMessage({ kind: "keep", tag: tag(), version });
   };
+  // His voice as a server reads it: a WAV, one channel, 16 kHz, from `starts` to `ends`.
+  let ended = () => {};
+  globalThis.voice = {
+    ends: () => ended(),
+    async starts() {
+      const sound = await navigator.mediaDevices.getUserMedia({ audio: true }), recorder = new MediaRecorder(sound), parts = [];
+      const whole = new Promise((done) => { recorder.onstop = done; });
+      recorder.ondataavailable = ({ data }) => parts.push(data);
+      ended = () => recorder.state === "inactive" || recorder.stop();
+      recorder.start();
+      await whole;
+      for (const track of sound.getTracks()) track.stop();
+      const heard = (await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await new Blob(parts).arrayBuffer())).getChannelData(0);
+      const wav = new DataView(new ArrayBuffer(44 + heard.length * 2)), says = (at, words) => [...words].forEach((letter, place) => wav.setUint8(at + place, letter.charCodeAt(0)));
+      says(0, "RIFF"); says(8, "WAVEfmt "); says(36, "data");
+      for (const [at, value] of [[4, 36 + heard.length * 2], [16, 16], [24, 16000], [28, 32000], [40, heard.length * 2]]) wav.setUint32(at, value, true);
+      for (const [at, value] of [[20, 1], [22, 1], [32, 2], [34, 16]]) wav.setUint16(at, value, true);
+      heard.forEach((value, at) => wav.setInt16(44 + at * 2, Math.max(-1, Math.min(1, value)) * 32767, true));
+      return new Uint8Array(wav.buffer);
+    },
+  };
   requestAnimationFrame(() => setTimeout(async () => {
     try {
       const code = await import(script);

@@ -28,6 +28,8 @@ struct Served {
     shuts: u16,
     /// What its messages say they carry.
     carried: usize,
+    /// An agent asks him something.
+    asks: bool,
     /// The keys of the messages taken, and whether they were told back.
     taken: Vec<(String, String)>,
     told: usize,
@@ -42,6 +44,10 @@ impl Transport for Here {
         let mut served = self.0.lock().unwrap();
         let path = call.url.split_once("/v1").map(|(_, path)| path.to_owned()).unwrap_or_default();
         served.asked.push(path.clone());
+        if path.ends_with("/transcriptions") {
+            let status = if served.refuses { 503 } else { 200 };
+            return Box::pin(std::future::ready(read(Reply { status, body: br#"{"text":" said "}"#.to_vec(), ..Reply::default() })));
+        }
         let body = if path == "/bootstrap" {
             r#"{"account":{"account_id":"a","email":"a@example.com"},"workspaces":[],"current_workspace_id":"w","csrf_token":"proof","session_expires_at":"2099-01-01T00:00:00Z"}"#.to_owned()
         } else if let Some((_, said)) = &call.write {
@@ -52,6 +58,11 @@ impl Transport for Here {
                 return Box::pin(std::future::ready(read(Reply { status: 200, body: br#"{"key":"f1","name":"a.txt"}"#.to_vec(), ..Reply::default() })));
             }
             let said: serde_json::Value = serde_json::from_slice(said).unwrap();
+            if path == "/news/answer" {
+                served.taken.push((format!("{} {}", said["id"].as_str().unwrap(), said["key"].as_str().unwrap_or("-")), said["text"].as_str().unwrap_or_default().to_owned()));
+                served.told += 1;
+                return Box::pin(std::future::ready(read(Reply { status: 200, body: b"{}".to_vec(), ..Reply::default() })));
+            }
             served.carried += said["files"].as_array().map_or(0, Vec::len);
             let key = call.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key")).map(|(_, key)| key.clone()).unwrap();
             served.taken.push((key, said["text"].as_str().unwrap().to_owned()));
@@ -63,6 +74,12 @@ impl Transport for Here {
             if path.contains("before=200") { format!(r#"{{"items":[{}],"before":100}}"#, line("final", "b", "two", "")) } else { format!(r#"{{"items":[{}]}}"#, line("final", "a", "one", "")) }
         } else if path.ends_with("/agents") {
             r#"[{"run_id":"a1","name":"task","role":"maker","status":"working"}]"#.to_owned()
+        } else if path.ends_with("/for-you") {
+            let gone = served.taken.iter().any(|(key, _)| key.starts_with("q1"));
+            if gone || !served.asks { "{}".to_owned() } else {
+                r#"{"total":2,"items":[{"id":"q1","kind":"question","what":"question","text":"Which one?","answers":[{"key":"0","label":"This"},{"key":"1","label":"That","detail":"Later"}],"advised":1,"own_words":true,"press":"here","conversation":"","anchor":{"run":"","at":9}},
+                    {"id":"q2","kind":"question","what":"question","text":"Elsewhere?","conversation":"other"},{"id":"n1","kind":"message","what":"news","text":"Told","conversation":""}]}"#.to_owned()
+            }
         } else if path.contains("events?page=") && served.shuts > 0 {
             let status = served.shuts;
             return Box::pin(std::future::ready(Err(Error::refusal(status, b"{}"))));
@@ -136,6 +153,7 @@ struct Seen {
     gone: RefCell<bool>,
     near: RefCell<bool>,
     copied: RefCell<String>,
+    shown: RefCell<Vec<String>>,
     field: RefCell<String>,
     kept: RefCell<HashMap<String, String>>,
 }
@@ -187,6 +205,18 @@ impl Place for Window {
     }
     fn near_top(&self) -> bool {
         *self.0.near.borrow()
+    }
+    fn ends(&self) -> (bool, bool) {
+        (*self.0.near.borrow(), !*self.0.near.borrow())
+    }
+    fn first_seen(&self) -> Option<String> {
+        self.rows().last().cloned()
+    }
+    fn shows(&self, key: &str) {
+        self.0.shown.borrow_mut().push(key.to_owned());
+    }
+    fn hears(&self) -> Pending<Option<Vec<u8>>> {
+        Box::pin(std::future::ready(Some(vec![1, 2])))
     }
     fn to_end(&self) {}
     fn copies(&self, words: &str) {
@@ -315,4 +345,55 @@ fn a_conversation_that_is_not_his_any_more_leaves_the_screen_and_a_server_away_d
         opened(&here, &window);
         assert_eq!(*window.0.gone.borrow(), gone, "{status}");
     }
+}
+
+#[test]
+fn a_question_is_answered_on_its_card_by_a_press_or_in_his_words_and_none_of_them_is_lost() {
+    let (here, window) = (Here::default(), Window::default());
+    here.0.lock().unwrap().asks = true;
+    let talk = opened(&here, &window);
+    // Where it was asked, before the line that came after it; another conversation's, and what only tells, are not here.
+    assert_eq!(window.rows(), ["older", "asks-q1", "c"]);
+    here.0.lock().unwrap().refuses = true;
+    talk.pressed(&Press::Own("q1".into()));
+    assert_eq!(window.part("joined"), ["own"]);
+    window.writes(" The third ");
+    talk.pressed(&Press::Send);
+    assert_eq!((window.written().as_str(), window.part("joined").len()), ("", 0));
+    window.settles();
+    assert_eq!((window.written().as_str(), window.part("joined"), here.0.lock().unwrap().taken.len()), ("The third", vec!["own".to_owned()], 0));
+    // He changes his mind: the ready answer, once however often he presses; it stays said once the server forgets it.
+    here.0.lock().unwrap().refuses = false;
+    talk.pressed(&Press::Answer("q1".into(), "1".into()));
+    talk.pressed(&Press::Answer("q1".into(), "0".into()));
+    window.settles();
+    assert_eq!(here.0.lock().unwrap().taken, [("q1 1".to_owned(), String::new())]);
+    assert_eq!((window.rows(), window.part("joined").len(), window.written().as_str()), (vec!["older".to_owned(), "asks-q1".into(), "c".into()], 0, "The third"));
+}
+
+#[test]
+fn what_he_says_is_written_after_his_words_and_kept_until_it_is() {
+    let (here, window) = (Here::default(), Window::default());
+    let talk = opened(&here, &window);
+    window.writes("I ");
+    here.0.lock().unwrap().refuses = true;
+    talk.pressed(&Press::Speak);
+    window.settles();
+    assert_eq!((window.written().as_str(), window.part("joined")), ("I ", vec!["voice".to_owned()]));
+    here.0.lock().unwrap().refuses = false;
+    talk.pressed(&Press::Speak);
+    window.settles();
+    assert_eq!((window.written().as_str(), window.part("joined").len(), window.0.kept.borrow().len()), ("I said", 0, 1));
+}
+
+#[test]
+fn the_keys_of_the_box_go_to_his_message_before_and_to_the_last_line() {
+    let (here, window) = (Here::default(), Window::default());
+    let talk = Talk::new(here.clone(), window.clone(), Conversation::default());
+    talk.0.shown.borrow_mut().items = serde_json::from_str(&format!("[{},{},{}]", line("sent", "m", "asked", ""), line("step", "s", "does", ""), line("final", "z", "done", ""))).unwrap();
+    talk.pressed(&Press::Before);
+    assert_eq!(*window.0.shown.borrow(), ["m"]);
+    // The first line is far, the last one near: only the way up is lit.
+    let shown = talk.0.shown.borrow();
+    assert_eq!((shown.far, shown.before("work-z"), shown.before("m")), (false, Some("m"), None));
 }

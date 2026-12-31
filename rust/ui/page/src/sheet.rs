@@ -62,6 +62,7 @@ fn declarations(style: &Style, wide: bool) -> String {
     if style.mono { say("font-family", "ui-monospace,monospace".into()) }
     if style.turns { say("animation", "turn 1s linear infinite".into()) }
     if style.slides { say("overflow-x", "auto".into()) }
+    if style.whole { say("width", "100%".into()); say("max-height", "65vh".into()); say("object-fit", "contain".into()) }
     if style.wraps { say("flex-wrap", "wrap".into()) }
     if style.lines > 0 {
         say("display", "-webkit-box".into());
@@ -92,6 +93,7 @@ pub fn css() -> String {
         out.push('}');
     }
     out.push_str(BONES);
+    let _ = write!(out, "textarea:focus-visible{{outline:0}}.l{}:focus-within{{border-color:var(--c6)!important}}", Look::Box as usize);
     let mut wide = String::new();
     for look in Look::ALL.iter().filter(|look| **look != Look::Plain) {
         let (narrow, large) = (declarations(&look.style(false), false), declarations(&look.style(true), true));

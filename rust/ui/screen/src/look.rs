@@ -86,11 +86,13 @@ pub struct Style {
     pub lines: u8,
     /// Only where a place is wide, or only where it is not.
     pub only: Option<bool>,
+    /// A picture as large as its room, all of it seen.
+    pub whole: bool,
 }
 
 const PLAIN: Style = Style {
     along: Along::Down, place: Place::Fill, gap: 0.0, pad: [0.0; 4], out: [0.0; 4], ground: None, ink: None, edge: None, round: [0.0; 4], letters: (0.0, 0.0, 0),
-    grows: false, ends: false, widest: None, share: None, side: None, least: None, mono: false, slides: false, turns: false, wraps: false, lines: 0, only: None,
+    grows: false, ends: false, widest: None, share: None, side: None, least: None, mono: false, slides: false, turns: false, wraps: false, lines: 0, only: None, whole: false,
 };
 
 /// As wide as this, a place is a computer's; under it, a phone's.
@@ -160,7 +162,7 @@ looks! {
     BadSign Style { ink: Some(Colour::Bad), side: Some(18.0), ..PLAIN };
     /// His message, and what is under it.
     Mine Style { place: Place::End, gap: 4.0, out: [32.0, 0.0, 8.0, 0.0], ..PLAIN };
-    Bubble Style { gap: 8.0, pad: [12.0, 16.0, 12.0, 16.0], ground: Some(Colour::Mine), round: [22.0, 22.0, 4.0, 22.0], letters: (16.0, 24.8, 400), share: Some(80.0), ..PLAIN };
+    Bubble Style { gap: 12.0, pad: [12.0, 16.0, 12.0, 16.0], ground: Some(Colour::Mine), round: [22.0, 22.0, 4.0, 22.0], letters: (16.0, 24.8, 400), share: Some(80.0), ..PLAIN };
     When Style { ink: Some(Colour::Quiet), letters: (12.0, 16.0, 400), pad: [4.0, 0.0, 4.0, 0.0], ..PLAIN };
     /// The same place, when it is a key.
     Again Style { ink: Some(Colour::Accent), letters: (14.0, 20.0, 600), pad: [12.0, 8.0, 12.0, 8.0], least: Some(44.0), ..PLAIN };
@@ -186,6 +188,8 @@ looks! {
     FileName Style { along: Along::Flow, lines: 1, grows: true, ..PLAIN };
     FileSize Style { along: Along::Flow, ink: Some(Colour::Quiet), letters: (12.0, 20.0, 400), ..PLAIN };
     /// What an answer's text is made of.
+    /// A paragraph of his own words: what holds it says the room between two.
+    HisWords Style { along: Along::Flow, ..PLAIN };
     Paragraph Style { along: Along::Flow, out: [0.0, 0.0, 12.0, 0.0], widest: Some(MEASURE), ..PLAIN };
     Tight Style { along: Along::Flow, widest: Some(MEASURE), ..PLAIN };
     Heading Style { along: Along::Flow, out: [12.0, 0.0, 8.0, 0.0], letters: (19.0, 28.0, 600), widest: Some(MEASURE), ..PLAIN };
@@ -201,9 +205,32 @@ looks! {
     Quiet Style { along: Along::Across, place: Place::Middle, ink: Some(Colour::Quiet), least: Some(44.0), ..PLAIN };
     /// The box he writes in.
     Dock Style { pad: [0.0, 12.0, 4.0, 12.0], ..PLAIN }, wide Style { pad: [0.0, 24.0, 12.0, 24.0], widest: Some(1134.0), ..PLAIN };
-    Box Style { along: Along::Across, place: Place::End, gap: 4.0, pad: [4.0, 8.0, 4.0, 8.0], ground: Some(Colour::Card), edge: Some(Colour::Edge), round: [22.0; 4], ..PLAIN };
+    Box Style { pad: [4.0, 8.0, 4.0, 8.0], ground: Some(Colour::Card), edge: Some(Colour::Edge), round: [22.0; 4], ..PLAIN };
     Field Style { pad: [12.0, 8.0, 12.0, 8.0], letters: (16.0, 24.0, 400), grows: true, ..PLAIN };
     AttachKey Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], round: [14.0; 4], least: Some(44.0), out: [2.0, 0.0, 2.0, 0.0], ..PLAIN };
     SendKey Style { along: Along::Across, place: Place::Middle, pad: [12.0, 12.0, 12.0, 12.0], ground: Some(Colour::Faint), round: [14.0; 4], least: Some(44.0), out: [2.0, 0.0, 2.0, 0.0], ..PLAIN };
     SendSign Style { side: Some(20.0), ..PLAIN };
+    /// A question put to him: what it is, its words, why it is asked, its answers one press each, what he answered.
+    Asks Style { gap: 8.0, pad: [12.0, 12.0, 12.0, 12.0], out: [16.0, 0.0, 8.0, 0.0], ground: Some(Colour::Card), edge: Some(Colour::Edge), round: [22.0; 4], widest: Some(MEASURE), ..PLAIN };
+    AsksHead Style { along: Along::Across, place: Place::Middle, gap: 8.0, ink: Some(Colour::Accent), letters: (14.0, 20.0, 600), ..PLAIN };
+    AsksWords Style { letters: (17.0, 26.0, 400), ..PLAIN };
+    AsksWhy Style { ink: Some(Colour::Quiet), letters: (14.0, 20.0, 400), ..PLAIN };
+    AnswerKey Style { along: Along::Across, place: Place::Middle, gap: 12.0, pad: [8.0, 12.0, 8.0, 12.0], round: [14.0; 4], ground: Some(Colour::Page), least: Some(48.0), ..PLAIN };
+    AnswerSays Style { along: Along::Flow, ink: Some(Colour::Quiet), letters: (14.0, 20.0, 400), ..PLAIN };
+    Advised Style { ground: Some(Colour::Mine), round: [10.0; 4], pad: [1.0, 8.0, 1.0, 8.0], letters: (12.0, 18.0, 700), ..PLAIN };
+    OwnKey Style { along: Along::Across, place: Place::Middle, pad: [4.0, 12.0, 4.0, 12.0], ink: Some(Colour::Accent), letters: (14.0, 20.0, 600), least: Some(44.0), ..PLAIN };
+    /// The box's own line: where it runs, the last line, the message before, stop; then where he writes.
+    BoxKeys Style { along: Along::Across, place: Place::Middle, gap: 4.0, ..PLAIN };
+    BoxLine Style { along: Along::Across, place: Place::End, gap: 4.0, ..PLAIN };
+    BoxPc Style { along: Along::Across, place: Place::Middle, gap: 8.0, pad: [0.0, 8.0, 0.0, 12.0], letters: (14.0, 20.0, 600), least: Some(44.0), grows: true, ..PLAIN };
+    BoxPcName Style { along: Along::Flow, lines: 1, ..PLAIN };
+    Dot Style { side: Some(8.0), round: [4.0; 4], ground: Some(Colour::Good), ..PLAIN };
+    DotOff Style { side: Some(8.0), round: [4.0; 4], ground: Some(Colour::Quiet), ..PLAIN };
+    BoxKey Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], round: [14.0; 4], least: Some(44.0), ..PLAIN };
+    BoxKeyOff Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], ink: Some(Colour::Line), least: Some(44.0), ..PLAIN };
+    BoxKeyLit Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], round: [14.0; 4], ink: Some(Colour::Bad), ground: Some(Colour::Faint), least: Some(44.0), ..PLAIN };
+    /// A picture seen large, and the keys under it.
+    Large Style { whole: true, round: [14.0; 4], ..PLAIN };
+    LargeKeys Style { along: Along::Across, place: Place::Middle, gap: 8.0, wraps: true, out: [12.0, 0.0, 0.0, 0.0], ..PLAIN };
+    Answered Style { along: Along::Across, place: Place::Middle, gap: 8.0, letters: (15.0, 22.0, 600), least: Some(44.0), ..PLAIN };
 }

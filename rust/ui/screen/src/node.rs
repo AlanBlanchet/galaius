@@ -13,6 +13,8 @@ pub enum Press {
     /// The agents of the conversation; what is seldom asked.
     Agents,
     More,
+    /// A picture, large, by where it stands (`Over::Picture`).
+    See(String),
     /// What stands over the conversation leaves.
     Shut,
     /// The words of an answer to the clipboard, by its row's key.
@@ -22,19 +24,34 @@ pub enum Press {
     Reread,
     /// A message that did not leave, by its key.
     Again(String),
+    /// The last line; the message of his above what he reads; the agent at work told to stop; his voice, written in the box.
+    Last,
+    Before,
+    Stop,
+    Speak,
     /// Files to join to his message; one of them taken off, by its key.
     Attach,
     Detach(String),
     Send,
+    /// One of the ready answers of a question, by the question's id then the answer's key; or his own words, by its id: the
+    /// box answers it until he changes his mind.
+    Answer(String, String),
+    Own(String),
 }
 
 impl Press {
     pub fn word(&self) -> String {
         let (word, key) = match self {
+            Self::Answer(id, key) => return format!("answer {id} {key}"),
             Self::Work(key) => ("work", key.as_str()),
+            Self::See(at) => ("see", at.as_str()),
             Self::Copy(key) => ("copy", key.as_str()),
             Self::Again(key) => ("again", key.as_str()),
             Self::Detach(key) => ("detach", key.as_str()),
+            Self::Last => ("last", ""),
+            Self::Before => ("before", ""),
+            Self::Stop => ("stop", ""),
+            Self::Speak => ("speak", ""),
             Self::Agents => ("agents", ""),
             Self::More => ("more", ""),
             Self::Shut => ("shut", ""),
@@ -42,6 +59,7 @@ impl Press {
             Self::Reread => ("reread", ""),
             Self::Attach => ("attach", ""),
             Self::Send => ("send", ""),
+            Self::Own(id) => ("own", id.as_str()),
         };
         [word, key].join(" ")
     }
@@ -50,9 +68,14 @@ impl Press {
         let (word, key) = word.split_once(' ')?;
         Some(match word {
             "work" => Self::Work(key.into()),
+            "see" => Self::See(key.into()),
             "copy" => Self::Copy(key.into()),
             "again" => Self::Again(key.into()),
             "detach" => Self::Detach(key.into()),
+            "last" => Self::Last,
+            "before" => Self::Before,
+            "stop" => Self::Stop,
+            "speak" => Self::Speak,
             "agents" => Self::Agents,
             "more" => Self::More,
             "shut" => Self::Shut,
@@ -60,6 +83,8 @@ impl Press {
             "reread" => Self::Reread,
             "attach" => Self::Attach,
             "send" => Self::Send,
+            "own" => Self::Own(key.into()),
+            "answer" => key.split_once(' ').map(|(id, key)| Self::Answer(id.into(), key.into()))?,
             _ => return None,
         })
     }
