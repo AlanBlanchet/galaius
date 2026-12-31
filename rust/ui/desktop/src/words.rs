@@ -39,6 +39,7 @@ galaius_ui_core::words! {
         sure_show: "Montrer « {name} » dans son dossier ?", "Show “{name}” in its folder?";
         sure_elsewhere: "Enregistrer « {name} » ailleurs ?", "Save “{name}” elsewhere?";
         sure_drop: "Jeter « {name} », qui n’a pas encore de dossier ?", "Discard “{name}”, which has no folder yet?";
+        sure_leaves: "Ouvrir {name} dans votre navigateur ?", "Open {name} in your browser?";
         sure_folder: "Changer le dossier où vont vos fichiers ?", "Change the folder your files go to?";
         sure_ask: "Demander où enregistrer chaque fichier ?", "Ask where to save each file?";
         sure_no_ask: "Ne plus demander où enregistrer chaque fichier ?", "Stop asking where to save each file?";

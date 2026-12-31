@@ -236,6 +236,26 @@ pub fn asked(pressed: bool, gesture: bool, redirect: bool) -> bool {
     }
 }
 
+/// What becomes of another site's address the page leaves for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Leaves {
+    Opens,
+    /// The app heard no press, on a system where some are never heard (a finger, a screen reader): he is asked.
+    Asks,
+    /// Nothing he did stands for it; the page is told, and offers a link.
+    Unheard,
+}
+
+/// `heard`: the app heard a press nothing was done with yet; `link`: the web view itself was asked for the address (else the
+/// page handed it over); `says`: that web view says whether he pressed, and lets no address through without (Linux).
+pub fn way_out(heard: bool, link: bool, says: bool) -> Leaves {
+    match (heard || link && says, says) {
+        (true, _) => Leaves::Opens,
+        (false, true) => Leaves::Unheard,
+        (false, false) => Leaves::Asks,
+    }
+}
+
 /// Whether `url` is the server's own installer of this app: never downloaded by the web view, whose page cannot prove
 /// it; the computer's Galaius program checks and sets it up instead.
 pub fn installer(server: &str, url: &str) -> bool {
@@ -310,6 +330,19 @@ mod tests {
     use super::*;
 
     const SERVER: &str = "https://galaius.example";
+
+    #[test]
+    fn an_address_leaves_on_a_press_the_app_heard_and_he_is_asked_where_some_are_not_heard() {
+        for link in [true, false] {
+            for says in [true, false] {
+                assert_eq!(way_out(true, link, says), Leaves::Opens);
+            }
+            // Windows, Mac: a link and an address the page hands over follow the one rule.
+            assert_eq!(way_out(false, link, false), Leaves::Asks);
+        }
+        assert_eq!(way_out(false, true, true), Leaves::Opens);
+        assert_eq!(way_out(false, false, true), Leaves::Unheard);
+    }
 
     #[test]
     fn a_page_hands_the_browser_another_sites_address_over_https_and_nothing_else() {

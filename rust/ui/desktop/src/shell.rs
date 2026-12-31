@@ -36,7 +36,7 @@ use crate::dropped;
 use crate::ended::{self, Ended, Next};
 use crate::pc::{self, Line, Pc, State};
 use crate::remembered::{data_folder, Remembered, Screens};
-use crate::rules::{self, Act, Goes, Said};
+use crate::rules::{self, Act, Goes, Leaves, Said};
 use crate::pressed::{front, Pressed};
 use crate::saving::{Begun, Line as Saved, Saving, State as Went, Then};
 use crate::screens::{Heard, Opened};
@@ -116,8 +116,10 @@ enum Told {
     Turned,
     /// A service's answer came to the port that press was given.
     Answered(String, Answer),
-    /// An address he pressed goes to the system browser.
+    /// The web view was asked for an address of the browser's.
     Leaves(String),
+    /// He was asked whether it opens: the address, the page's name for its asking, his answer.
+    SureLeaves(String, Option<String>, bool),
     /// Whether the browser opened; the name the page gave its asking, if it did ask.
     Left(Option<String>, bool),
     /// Whether the system showed the notification the page named so.
@@ -555,6 +557,33 @@ impl App {
         });
     }
 
+    /// Another site's address goes to the browser on a press of his, one address for one press (`rules::way_out`), `ask` being the
+    /// page's name for it when the page handed it over. Where the app hears not every press he is asked, one window at a time,
+    /// and not again once he said no.
+    fn way_out(&mut self, url: String, ask: Option<String>, window: &Window, view: &WebView) {
+        let heard = self.pressed.spend_within(LEAVES_WITHIN);
+        match rules::way_out(heard, ask.is_none(), cfg!(target_os = "linux")) {
+            Leaves::Opens => self.leaves(url, ask),
+            Leaves::Asks if !self.pressed.asking() && front(window) && !self.saving.borrow_mut().quiet(self.pressed.last()) => {
+                self.pressed.opens();
+                let site = rules::origin(&url).and_then(|origin| Some(origin.split_once("://")?.1.to_owned())).unwrap_or_else(|| url.clone());
+                let (words, proxy) = (self.language, self.proxy.clone());
+                crate::asked::sure(window, words, &words.sure_leaves().replace("{name}", &site), move |yes| {
+                    drop(proxy.send_event(Told::SureLeaves(url.clone(), ask.clone(), yes)));
+                });
+            }
+            Leaves::Asks | Leaves::Unheard => self.stays(&url, ask, view),
+        }
+    }
+
+    /// Nothing opens on `url`: said in the log, and to the page that handed it over.
+    fn stays(&self, url: &str, ask: Option<String>, view: &WebView) {
+        eprintln!("galaius-desktop: no press of his stands for the page on {}", rules::origin(url).unwrap_or_default());
+        if let Some(ask) = ask {
+            self.left(&ask, "unheard", view);
+        }
+    }
+
     /// The system browser on `url`, off the window's own loop; how long he waited is said, with the site and never the
     /// address (it may carry what signs him in). `ask`: the page's name for its asking, answered under it.
     fn leaves(&self, url: String, ask: Option<String>) {
@@ -847,22 +876,24 @@ impl App {
             Told::Page(Said::Browse { url, ask }) => {
                 // The web view forgets his press while the page waits for the server (WebKitGTK: a request sent when another one
                 // ends, a timer over one second), so the address it was then asked for was dropped in silence, and he pressed
-                // again (31 December 2026: three presses for one Google page). The app heard the press itself. Where every
-                // address is taken as his (the navigation handler, off Linux), this one is too.
-                if !rules::leaves(&self.origin, &url) {
+                // again (31 December 2026: three presses for one Google page). The app heard the press itself.
+                if rules::leaves(&self.origin, &url) {
+                    self.way_out(url, Some(ask), window, view);
+                } else {
                     eprintln!("galaius-desktop: an address the page handed over is not one it may open");
                     self.left(&ask, "failed", view);
-                } else if self.pressed.spend_within(LEAVES_WITHIN) || cfg!(not(target_os = "linux")) {
-                    self.leaves(url, Some(ask));
-                } else {
-                    eprintln!("galaius-desktop: no press of his stands for the page on {}", rules::origin(&url).unwrap_or_default());
-                    self.left(&ask, "unheard", view);
                 }
             }
-            Told::Leaves(url) => {
-                // What his press did: the page opens nothing more with it.
-                self.pressed.spend_within(LEAVES_WITHIN);
-                self.leaves(url, None);
+            Told::Leaves(url) => self.way_out(url, None, window, view),
+            Told::SureLeaves(url, ask, yes) => {
+                self.pressed.closes();
+                if yes {
+                    self.leaves(url, ask);
+                } else {
+                    self.saving.borrow_mut().hush();
+                    self.stays(&url, ask, view);
+                }
+                self.asks_next(window, view);
             }
             Told::Left(Some(ask), opened) => self.left(&ask, if opened { "opened" } else { "failed" }, view),
             Told::Left(None, opened) => {
@@ -1809,7 +1840,8 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         }
         view
     };
-    // Elsewhere the web view says nothing of who asked: every address is taken as asked by him.
+    // Elsewhere the web view says nothing of who asked: an address of the browser's opens on a press the app heard, or on his
+    // word (`way_out`).
     #[cfg(target_os = "macos")]
     let builder = {
         use wry::WebViewBuilderExtDarwin as _;
