@@ -28,6 +28,9 @@ above stands. A turn the person's own message opens never gives way, nor does a 
 back at the rank its asking gave it. An order only: no run at work is stopped. No project named: one group. 2026-12-27: runs of
 other projects waited up to two hours while places that freed went to runs of the one project everyone was building.
 
+Ahead of every one of these, a place that has waited `Config.agent_wait_max_minutes`, the longest waiting first; a turn the person's own
+message opens still goes before it. 2026-12-31: four runs of one project waited up to 6.7 h, asks repeated nine times passing them each time.
+
 Ahead of the priorities, a conversation with no run at work and one of its runs waiting has that run start first (`SpawnLine._left_out`), one
 place each, the longest waiting first; a project that goes last has no such turn. 2026-12-29: five runs of one conversation waited
 close to three hours, none at work, while every place that freed went to two others whose asks ranked higher.
@@ -129,6 +132,8 @@ REST_SECONDS = PLACE_RULES.rest_seconds
 RESTING = PLACE_RULES.resting_said
 #: How long a spawn that could not start stays readable (`agents list`, `agents events`) before it is forgotten.
 FAILED_KEPT_SECONDS = 24 * 3600.0
+#: How long, once its asker was told: whoever still waits on it reads why (`agents wait`).
+TOLD_KEPT_SECONDS = 600.0
 #: How much of a lost spawn's task its parent's message quotes (`SpawnLine.report_lost`).
 LOST_TASK_CHARS = 200
 #: How many times a spawn in line whose holder went away (a reboot, a killed service) is put back in its place and held again
@@ -1091,6 +1096,10 @@ class Place(Held):
     #: Its holder knows that a conversation left out goes first (`SpawnLine._left_out`): one held by an older galaius keeps its rank. It
     #: would wait on another head, which waits on it: 2026-12-29, an update under a full line, no start for six minutes, three places free.
     knows_turns: bool = Field(default=False, exclude_if=lambda value: not value)
+    #: Its holder knows that a place past the bound goes first (`SpawnLine._overdue`), for the same reason; set at its holder's own look.
+    knows_bound: bool = Field(default=False, exclude_if=lambda value: not value)
+    #: When its asker was told it will not start; 0: not yet.
+    told_at: float = Field(default=0.0, exclude_if=lambda value: not value)
 
     def works_for(self, projects: frozenset[str]) -> bool:
         """Whether its folder has one of these names or is inside a folder that has (a worktree kept under its project's)."""
@@ -1375,6 +1384,8 @@ class SpawnLine(BaseModel):
     #: The projects whose runs go last (`Config.agent_runs_last_projects`), and how long one waits before it takes its rank back.
     last_projects: frozenset[str] = frozenset()
     last_max_minutes: float = Field(default=120.0, gt=0)
+    #: How long a place waits before it goes ahead of every rank (`Config.agent_wait_max_minutes`).
+    wait_max_minutes: float = Field(default=45.0, gt=0)
     #: Built from this computer's settings (`here`): a waiter reads them again at each look (`wait`).
     live: bool = False
 
@@ -1394,7 +1405,7 @@ class SpawnLine(BaseModel):
         return cls(limit=config.agent_runs_max, waiting_flag_minutes=config.agent_waiting_flag_minutes,
                    waiting_gap_seconds=config.agent_waiting_gap_seconds, memory=SoftMemory.here(config),
                    unqueued_roles=frozenset(config.agent_runs_unqueued_roles), last_projects=frozenset(config.agent_runs_last_projects),
-                   last_max_minutes=config.agent_runs_last_max_minutes, live=True)
+                   last_max_minutes=config.agent_runs_last_max_minutes, wait_max_minutes=config.agent_wait_max_minutes, live=True)
 
     def _memory_hold(self, *, small: bool = False) -> Hold | None:
         """The agents' memory hold, for a turn that takes no place when `small` (`SoftMemory.hold`)."""
@@ -1442,7 +1453,22 @@ class SpawnLine(BaseModel):
             places = line
         priorities = RunPriorities.seen()
         places = priorities.order(places)
-        return priorities.order(places, left_out) if (left_out := self._left_out(places)) else places
+        first = [*self._overdue(places, time.time()), *self._left_out(places)]
+        return priorities.order(places, first) if first else places
+
+    def _overdue(self, places: list[Place], now: float) -> list[str]:
+        """The runs waiting for a place past `wait_max_minutes`, the longest waiting first, behind the turns the person's own message opens."""
+        waiting = [place for place in places if place.queued() and place.knows_bound]
+        late = sorted((place for place in waiting if self._late(place, now)), key=lambda place: place.asked_at)
+        return [place.run_id for place in (*(place for place in waiting if self._his(place)), *late)] if late else []
+
+    def _late(self, place: Place, now: float) -> bool:
+        return now - place.asked_at >= self.wait_max_minutes * 60
+
+    @staticmethod
+    def _his(place: Place) -> bool:
+        """Whether `place` is a turn the person's own message opens (read at each look: he may write to a run already in line)."""
+        return place.spawn is None and any(item.state == "pending" and item.sender == reg.PERSON_SENDER for item in agent_queue.items_seen(place.run_id))
 
     def _left_out(self, places: list[Place]) -> list[str]:
         """The next run of each conversation that has none at work here, the longest waiting first: a run waiting for a place, asked by
@@ -1476,12 +1502,11 @@ class SpawnLine(BaseModel):
         return [own[0].run_id for own in left if own[0].knows_turns]
 
     def _gives_way(self, place: Place, now: float) -> bool:
-        """Whether `place`, waiting, is of a project that goes last here: never past `last_max_minutes`, nor a turn the person's own
-        message opens (read at each look: he may write to a run already in line)."""
+        """Whether `place`, waiting, is of a project that goes last here: never past `last_max_minutes` nor the bound of every place, nor a
+        turn the person's own message opens."""
         if place.state != "waiting" or not place.works_for(self.last_projects) or now - place.asked_at >= self.last_max_minutes * 60:
             return False
-        return place.spawn is not None or not any(item.state == "pending" and item.sender == reg.PERSON_SENDER
-                                                  for item in agent_queue.items_seen(place.run_id))
+        return not self._late(place, now) and not self._his(place)
 
     def revive(self) -> list[str]:
         """Hold again every spawn in line whose holder went away (`_prune` keeps it waiting, in its place: a reboot, the machine
@@ -1539,7 +1564,7 @@ class SpawnLine(BaseModel):
                 sent.append(place.run_id)
         if sent:
             with self._places() as places:
-                places[:] = [place.model_copy(update={"told": True}) if place.run_id in sent else place for place in places]
+                places[:] = [place.model_copy(update={"told": True, "told_at": time.time()}) if place.run_id in sent else place for place in places]
         return deliveries
 
     def report_slow(self, *, now: float | None = None) -> list[messaging.Delivery]:
@@ -1688,14 +1713,15 @@ class SpawnLine(BaseModel):
     @staticmethod
     def _prune(places: list[Place]) -> list[Place]:
         """A place whose holder is gone: `starting` — dropped once its run is on record, else failed (its start was
-        cut off); `waiting` — failed, quoting what its waiter wrote. A failed one is forgotten after `FAILED_KEPT_SECONDS`, once its asker, when it
-        has one, was told (`report_lost`): a spawn never ends with neither a run record nor a notice."""
+        cut off); `waiting` — failed, quoting what its waiter wrote. A failed one is forgotten `TOLD_KEPT_SECONDS` after its asker was told (`report_lost`), after
+        `FAILED_KEPT_SECONDS` when it has none: a spawn never ends with neither a run record nor a notice."""
         now, kept = time.time(), []
         for place in places:
             if place.state == "failed":
                 if place.raw is not None and place.held():
                     kept.append(place)
-                elif now - place.asked_at < FAILED_KEPT_SECONDS or (place.lost and not place.told and SpawnLine._asker_of(place) is not None):
+                elif (now - place.told_at < TOLD_KEPT_SECONDS if place.told else now - place.asked_at < FAILED_KEPT_SECONDS
+                      or (place.lost and SpawnLine._asker_of(place) is not None)):
                     kept.append(place)
                 elif reg.get_run(place.run_id) is None:
                     reg.stderr_path(place.run_id).unlink(missing_ok=True)
@@ -1850,7 +1876,7 @@ class SpawnLine(BaseModel):
         with self._places() as places:
             if (refused := spawn.relation_refusal(places, gone)) is not None:
                 raise RelationRefused(refused)
-            place = Place(run_id=run_id, asked_at=time.time() if since is None else since, state="waiting", knows_turns=True, holder=me,
+            place = Place(run_id=run_id, asked_at=time.time() if since is None else since, state="waiting", knows_turns=True, knows_bound=True, holder=me,
                           holder_started=process_started(me), parent_run_id=spawn.parent_run_id, spawn=spawn, role=role, lineage=served, yields=spawn.yields)
             place, index = self._put(places, place, keeps_turn=since is not None)
             ahead = sum(other.queued() for other in places[:index])
@@ -1989,7 +2015,7 @@ class SpawnLine(BaseModel):
                 places.remove(place)
             ahead = sum(other.queued() for other in places)
             me = os.getpid()
-            places.append(Place(run_id=run_id, asked_at=place.asked_at if place is not None else time.time(), state="waiting", knows_turns=True, holder=me,
+            places.append(Place(run_id=run_id, asked_at=place.asked_at if place is not None else time.time(), state="waiting", knows_turns=True, knows_bound=True, holder=me,
                                 holder_started=process_started(me), parent_run_id=spawn.parent_run_id, spawn=spawn, said=said, holds=holds,
                                 role=place.role if place is not None else spawn._role_name(),
                                 lineage=place.lineage if place is not None else (), yields=spawn.yields))
@@ -2176,12 +2202,14 @@ class SpawnLine(BaseModel):
             if place is None or place.state == "failed":
                 if place is not None:
                     places.remove(place)
-                place = Place(run_id=run.run_id, asked_at=time.time(), state="waiting", knows_turns=True, holder=me,
+                place = Place(run_id=run.run_id, asked_at=time.time(), state="waiting", knows_turns=True, knows_bound=True, holder=me,
                               holder_started=process_started(me), parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by), folder=run.cwd,
                               yields=self._beside(agent_queue.items_locked(run.run_id)))
                 place, _ = self._put(places, place)
             elif place.state == "waiting":
                 place = self._yielding(places, place, self._beside(agent_queue.items_locked(run.run_id)))
+                if not place.knows_bound:   # put in line by an older galaius
+                    places[places.index(place)] = place = place.model_copy(update={"knows_bound": True})
             index = places.index(place)
             holds = self._every_login(run, hold) if hold is not None else ()   # what the native dispatcher waits on (`rust/front`, `Place::recheck`)
             said = Hold.said(holds) if holds else ""
@@ -2262,7 +2290,7 @@ class SpawnLine(BaseModel):
                 return None if place.state == "starting" else self._said(places, place)
             if (memory := self._memory_hold()) is not None:   # past it no turn starts, whatever the line
                 return memory.line()
-            joining = Place(run_id=run_id, asked_at=time.time(), state="waiting", knows_turns=True, holder=0, holder_started=None,
+            joining = Place(run_id=run_id, asked_at=time.time(), state="waiting", knows_turns=True, knows_bound=True, holder=0, holder_started=None,
                             parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by), folder=run.cwd)
             line = list(places)
             joining, index = self._put(line, joining)
@@ -2361,8 +2389,8 @@ class SpawnLine(BaseModel):
                 places.remove(place)
                 return "gone"
             index = places.index(place)
-            if place.holder != me:
-                places[index] = place = place.model_copy(update={"holder": me, "holder_started": process_started(me)})
+            if place.holder != me or not place.knows_bound:
+                places[index] = place = place.model_copy(update={"holder": me, "holder_started": process_started(me), "knows_bound": True})
             directs = place.role in PLACE_RULES.direction_roles
             if place.holds:   # held at launch: tried again once one of its logins may take a turn
                 if all(hold.holding(self.memory, small=directs) for hold in place.holds):

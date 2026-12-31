@@ -622,7 +622,8 @@ def test_a_queued_spawn_its_start_refuses_is_told_to_the_run_that_asked_it(monke
 
 
 def test_a_failed_spawn_is_not_forgotten_before_its_asker_is_told(monkeypatch):
-    """Expiry: a failed place leaves the line after `FAILED_KEPT_SECONDS`; one whose asker was never told stays until it is."""
+    """Expiry: a failed place leaves the line after `FAILED_KEPT_SECONDS`; one whose asker was never told stays until it is, then
+    `TOLD_KEPT_SECONDS` more for whoever still waits on it."""
     told = _told(monkeypatch)
     monkeypatch.setattr(SpawnLine, "_hold", lambda self, run_id, spawn, asker: None)
     register_run("lead", pid=os.getpid())
@@ -635,6 +636,9 @@ def test_a_failed_spawn_is_not_forgotten_before_its_asker_is_told(monkeypatch):
     assert [place.run_id for place in line._places_seen()] == [asked.run_id], "kept while its asker was not told"
     line.report_lost()
     assert told == ["lead"]
+    assert [place.run_id for place in line._places_seen()] == [asked.run_id], "just told: whoever waits on it still reads why"
+    with line._places() as places:
+        places[:] = [place.model_copy(update={"told_at": place.told_at - spawn_line.TOLD_KEPT_SECONDS - 1}) for place in places]
     with line._places() as places:
         assert places == [], "told, it goes"
 
