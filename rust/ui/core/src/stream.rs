@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::api::{Channel, Next, StreamPage, StreamWindow, TranscriptItem};
+use crate::api::{Channel, Next, Stage, StreamPage, StreamWindow, TranscriptItem};
 use crate::client::{Client, Error};
 use crate::platform::{Clock, Platform};
 
@@ -12,11 +12,11 @@ use crate::platform::{Clock, Platform};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     /// Its newest page, the channel it is read on and where its older lines start (None: the page holds its start).
-    Opened { run: String, lines: Vec<TranscriptItem>, channel: Channel, older: Option<i64> },
+    Opened { run: String, lines: Vec<TranscriptItem>, messages: Vec<Stage>, channel: Channel, older: Option<i64> },
     /// Its newest page as an earlier read left it: shown while the server is asked.
     Kept { run: String, lines: Vec<TranscriptItem> },
-    /// Lines past what it had.
-    More { run: String, lines: Vec<TranscriptItem> },
+    /// Lines past what it had, and where his messages stand.
+    More { run: String, lines: Vec<TranscriptItem>, messages: Vec<Stage> },
     /// A read failed; the follower tries again after `retry` (None: it stopped).
     Failed { run: String, error: Error, retry: Option<Duration> },
 }
@@ -67,24 +67,25 @@ pub async fn follow<P: Platform>(client: Client<P>, clock: impl Clock, workspace
 
 impl Update {
     /// `run`'s newest page, its next read asked from `place` on.
-    fn opened(run: &str, page: StreamPage, place: &mut Option<(Channel, i64, Option<String>)>) -> Self {
+    fn opened(run: &str, mut page: StreamPage, place: &mut Option<(Channel, i64, Option<String>)>) -> Self {
         let channel = Channel::from(page.machine_id);
         *place = Some((channel.clone(), page.events.cursor.unwrap_or(0), page.events.seen.clone()));
-        Self::Opened { run: run.into(), older: page.events.older(), lines: page.events.lines(true), channel }
+        Self::Opened { run: run.into(), older: page.events.older(), messages: std::mem::take(&mut page.events.messages), lines: page.events.lines(true), channel }
     }
 
     /// The lines a held read brought. A cursor that moved back: the run's record was written again shorter (a resumed run)
     /// and the PC read it from its start, with no word of it (visual-critic 7595fe80: « 150 nouvelles lignes » of 135).
     /// Those lines are the whole stream again, never lines past what is shown.
-    fn next(run: &str, window: StreamWindow, place: &mut Option<(Channel, i64, Option<String>)>) -> Self {
-        let Some((channel, cursor, seen)) = place.as_mut() else { return Self::More { run: run.into(), lines: window.lines(false) } };
+    fn next(run: &str, mut window: StreamWindow, place: &mut Option<(Channel, i64, Option<String>)>) -> Self {
+        let messages = std::mem::take(&mut window.messages);
+        let Some((channel, cursor, seen)) = place.as_mut() else { return Self::More { run: run.into(), lines: window.lines(false), messages } };
         let restarted = restarted(*cursor, window.cursor);
         *cursor = window.cursor.unwrap_or(*cursor);
         *seen = window.seen.clone().or(seen.take());
         if restarted {
-            Self::Opened { run: run.into(), older: window.older(), lines: window.lines(true), channel: channel.clone() }
+            Self::Opened { run: run.into(), older: window.older(), lines: window.lines(true), messages, channel: channel.clone() }
         } else {
-            Self::More { run: run.into(), lines: window.lines(false) }
+            Self::More { run: run.into(), lines: window.lines(false), messages }
         }
     }
 }
@@ -117,7 +118,7 @@ mod tests {
 
     #[test]
     fn a_followed_run_asks_on_from_where_its_last_answer_ended() {
-        let window = |cursor: i64, seen: Option<&str>| StreamWindow { cursor: Some(cursor), items: vec![], transcript: vec![], seen: seen.map(str::to_owned), before: None, transcript_before: None };
+        let window = |cursor: i64, seen: Option<&str>| StreamWindow { cursor: Some(cursor), items: vec![], transcript: vec![], seen: seen.map(str::to_owned), messages: vec![], before: None, transcript_before: None };
         let mut place = None;
         assert!(matches!(Update::opened("r", StreamPage { run_id: String::new(), machine_id: Some("m".into()), events: window(9, Some("s1")) }, &mut place), Update::Opened { .. }));
         assert_eq!(place, Some((Channel::Pc("m".into()), 9, Some("s1".into()))));

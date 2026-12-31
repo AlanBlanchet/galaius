@@ -214,7 +214,7 @@ fn changed(was: &[Block], now: &[Block]) -> (Range<usize>, usize) {
 
 /// The letters its words are drawn in, given once to the program's text system.
 pub fn letters() -> Vec<std::borrow::Cow<'static, [u8]>> {
-    [include_bytes!("../letters/Rubik-400.ttf").as_slice(), include_bytes!("../letters/Rubik-500.ttf"), include_bytes!("../letters/Rubik-600.ttf"), include_bytes!("../letters/Rubik-700.ttf")].map(Into::into).to_vec()
+    [include_bytes!("../letters/Rubik-400.ttf").as_slice(), include_bytes!("../letters/Rubik-500.ttf"), include_bytes!("../letters/Rubik-600.ttf"), include_bytes!("../letters/Rubik-700.ttf"), include_bytes!("../letters/code/regular.ttf")].map(Into::into).to_vec()
 }
 
 pub struct Talking {

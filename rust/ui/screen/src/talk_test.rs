@@ -28,6 +28,8 @@ struct Served {
     shuts: u16,
     /// What its messages say they carry.
     carried: usize,
+    /// None of its agents works, and it stopped before its end.
+    rests: bool,
     /// An agent asks him something.
     asks: bool,
     /// The keys of the messages taken, and whether they were told back.
@@ -57,6 +59,12 @@ impl Transport for Here {
             if path.contains("/files?name=") {
                 return Box::pin(std::future::ready(read(Reply { status: 200, body: br#"{"key":"f1","name":"a.txt"}"#.to_vec(), ..Reply::default() })));
             }
+            if path.ends_with("/stop") {
+                return Box::pin(std::future::ready(read(Reply { status: 200, body: br#"{"unreachable":{"a1":"pc_away"}}"#.to_vec(), ..Reply::default() })));
+            }
+            if path.ends_with("/resume") {
+                return Box::pin(std::future::ready(read(Reply { status: 200, body: b"{}".to_vec(), ..Reply::default() })));
+            }
             let said: serde_json::Value = serde_json::from_slice(said).unwrap();
             if path == "/news/answer" {
                 served.taken.push((format!("{} {}", said["id"].as_str().unwrap(), said["key"].as_str().unwrap_or("-")), said["text"].as_str().unwrap_or_default().to_owned()));
@@ -72,6 +80,11 @@ impl Transport for Here {
                 return Box::pin(std::future::ready(read(Reply { status: 502, ..Reply::default() })));
             }
             if path.contains("before=200") { format!(r#"{{"items":[{}],"before":100}}"#, line("final", "b", "two", "")) } else { format!(r#"{{"items":[{}]}}"#, line("final", "a", "one", "")) }
+        } else if path.contains("/step?line=") {
+            if served.tears {
+                return Box::pin(std::future::ready(read(Reply { status: 502, ..Reply::default() })));
+            }
+            r#"{"step":{"at":10,"kind":"tool","ok":true,"input":{"text":"ls"},"output":{"text":"a.txt"}},"rest":"here"}"#.to_owned()
         } else if path.ends_with("/agents") {
             r#"[{"run_id":"a1","name":"task","role":"maker","status":"working"}]"#.to_owned()
         } else if path.ends_with("/for-you") {
@@ -83,6 +96,8 @@ impl Transport for Here {
         } else if path.contains("events?page=") && served.shuts > 0 {
             let status = served.shuts;
             return Box::pin(std::future::ready(Err(Error::refusal(status, b"{}"))));
+        } else if path.ends_with("/project-conversations/") && served.rests {
+            r#"{"run_id":"","title":"T","state":"failed","at_work":[]}"#.to_owned()
         } else if path.ends_with("/project-conversations/") {
             r#"{"run_id":"","title":"T","state":"done","started_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z","at_work":["a1"]}"#.to_owned()
         } else if path.contains("events?page=") {
@@ -323,6 +338,74 @@ fn what_he_opens_over_it_is_in_the_address_and_leaves_the_conversation_where_it_
     // Where it stood, said by the address itself, is not written there again.
     talk.stands(Over::Nothing, true);
     assert_eq!((window.part("over").len(), window.0.address.borrow().clone()), (0, vec![Over::Agents]));
+}
+
+#[test]
+fn a_step_is_read_whole_and_left_for_its_work() {
+    let (here, window) = (Here::default(), Window::default());
+    let talk = opened(&here, &window);
+    talk.0.shown.borrow_mut().items = serde_json::from_str(&format!("[{},{}]", line("sent", "m", "asked", ""), line("step", "s", "does", ""))).unwrap();
+    here.0.lock().unwrap().tears = true;
+    talk.pressed(&Press::Line("10.1".into()));
+    window.settles();
+    assert_eq!(window.part("over"), ["title", "about", "quiet"]);
+    here.0.lock().unwrap().tears = false;
+    talk.pressed(&Press::Reread);
+    window.settles();
+    assert_eq!(window.part("over"), ["title", "about", "given-name", "given", "returned-name", "returned"]);
+    talk.pressed(&Press::Copy("returned".into()));
+    assert_eq!(*window.0.copied.borrow(), "a.txt");
+    talk.pressed(&Press::Shut);
+    assert_eq!(window.0.address.borrow().clone(), [Over::Line(10, 1), Over::Work(10)]);
+}
+
+#[test]
+fn everything_stops_only_once_he_said_so_and_what_did_not_is_told() {
+    let (here, window) = (Here::default(), Window::default());
+    let talk = opened(&here, &window);
+    let stopped = || here.0.lock().unwrap().asked.iter().filter(|path| path.ends_with("/stop")).count();
+    talk.pressed(&Press::Stop);
+    assert_eq!((window.part("joined"), stopped()), (vec!["stop-ask".to_owned()], 0));
+    talk.pressed(&Press::Stop);
+    assert!(window.part("joined").is_empty());
+    talk.pressed(&Press::Stop);
+    talk.pressed(&Press::StopAll);
+    let asked = window.part("joined");
+    window.settles();
+    assert_eq!((asked.len(), stopped()), (0, 1));
+    // Its record still says one is at work: told to stop again, it can be.
+    assert!(talk.0.shown.borrow().facts.works);
+    talk.0.shown.borrow_mut().facts.at_work = 0;
+    talk.pressed(&Press::Stop);
+    assert_eq!(stopped(), 2, "one alone stops at once");
+}
+
+#[test]
+fn a_conversation_that_stopped_is_asked_to_go_on_once() {
+    let (here, window) = (Here::default(), Window::default());
+    here.0.lock().unwrap().rests = true;
+    let talk = opened(&here, &window);
+    assert_eq!(window.rows().last().map(String::as_str), Some("end"));
+    here.0.lock().unwrap().refuses = true;
+    talk.pressed(&Press::GoOn);
+    window.settles();
+    assert_eq!(talk.0.shown.borrow().resume, crate::conversation::Resume::Failed);
+    here.0.lock().unwrap().refuses = false;
+    talk.pressed(&Press::GoOn);
+    window.settles();
+    assert_eq!(talk.0.shown.borrow().resume, crate::conversation::Resume::Asked);
+}
+
+#[test]
+fn what_changed_just_after_its_record_was_read_is_asked_again_once() {
+    let (here, window) = (Here::default(), Window::default());
+    let talk = opened(&here, &window);
+    let work = || window.0.work.borrow().len();
+    talk.0.due.set(false);
+    let before = work();
+    talk.knows();
+    talk.knows();
+    assert_eq!(work(), before + 1);
 }
 
 #[test]

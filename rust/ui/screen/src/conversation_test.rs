@@ -1,9 +1,9 @@
-use galaius_ui_core::api::{ItemKind, TranscriptItem};
+use galaius_ui_core::api::{ItemKind, Stage, TranscriptItem};
 use galaius_ui_core::stream::Update;
 
 use super::{hour, rows, Conversation, Crew, Facts, Joined, Over, Part, Project, Row};
 use crate::look::Look;
-use crate::node::{block, words, Node, Press, Role};
+use crate::node::{block, words, Block, Node, Press, Role};
 use crate::prose;
 
 fn line(kind: ItemKind, text: &str) -> TranscriptItem {
@@ -65,10 +65,103 @@ fn an_answer_reads_as_blocks_and_html_in_it_is_words() {
 
 #[test]
 fn a_press_is_found_again_by_its_word() {
-    for press in [Press::Work("a b".into()), Press::Again("k".into()), Press::Copy("k".into()), Press::Older, Press::Send, Press::Agents, Press::More, Press::Shut, Press::Reread, Press::Attach, Press::Detach("k".into()), Press::Own("k".into()), Press::See("1.2".into()), Press::Last, Press::Before, Press::Stop, Press::Speak, Press::Answer("k".into(), "a b".into())] {
+    for press in [Press::Work("a b".into()), Press::Again("k".into()), Press::Copy("k".into()), Press::Older, Press::Send, Press::Agents, Press::More, Press::Shut, Press::Reread, Press::Attach, Press::Detach("k".into()), Press::Own("k".into()), Press::See("1.2".into()), Press::Last, Press::Before, Press::Stop, Press::Speak, Press::StopAll, Press::GoOn, Press::Retract("k".into()), Press::Line("1.2".into()), Press::Code("0 a b".into()), Press::Answer("k".into(), "a b".into())] {
         assert_eq!(Press::of(&press.word()), Some(press));
     }
     assert_eq!(Press::of("else"), None);
+}
+
+/// Every word shown by `blocks`.
+fn said(blocks: &[Block]) -> String {
+    format!("{blocks:?}")
+}
+
+#[test]
+fn an_error_is_how_a_turn_ended_or_part_of_the_work_it_went_on_with() {
+    use ItemKind::{Error, Final, Notice, Sent, Step};
+    let ended = [line(Sent, "ask"), line(Step, "a"), line(Error, "boom"), line(Sent, "again")];
+    assert_eq!(rows(&ended), [Row::Mine(0), Row::Work(1, 2), Row::Failed(2), Row::Mine(3)]);
+    assert_eq!(rows(&ended[..3]), rows(&ended)[..3]);
+    let went_on = [line(Sent, "ask"), line(Error, "boom"), line(Notice, "resumed"), line(Final, "answer")];
+    assert_eq!(rows(&went_on), [Row::Mine(0), Row::Work(1, 3), Row::Answer(3)]);
+    // The same error told twice is said once, and its silent end hides nothing.
+    assert_eq!(rows(&[line(Error, "boom"), line(Error, "boom"), line(Final, "")]), [Row::Work(0, 1), Row::Failed(1)]);
+}
+
+#[test]
+fn a_conversation_that_stopped_goes_on_by_a_press_only_where_it_can() {
+    use ItemKind::{Error, Final, Sent};
+    let shown = |items: Vec<TranscriptItem>, facts: Facts| Conversation { items, facts, ..Conversation::default() };
+    let key = |shown: &Conversation| shown.part(Part::Rows).last().and_then(|row| row.key.clone()).is_some_and(|key| key == "end");
+    let boom = || vec![line(Sent, "ask"), line(Error, "request timed out")];
+    assert!(key(&shown(boom(), Facts::default())));
+    assert!(key(&shown(vec![line(Sent, "ask")], Facts { cut: true, ..Facts::default() })));
+    for facts in [Facts { works: true, ..Facts::default() }, Facts { read_only: true, ..Facts::default() }, Facts { run: "session:x".into(), ..Facts::default() }] {
+        assert!(!key(&shown(boom(), facts)));
+    }
+    assert!(!key(&shown(vec![line(Error, "Prompt is too long")], Facts::default())));
+    assert!(!key(&shown(vec![line(Error, "boom"), line(Final, "answer")], Facts::default())));
+}
+
+#[test]
+fn a_code_and_a_quote_are_copied_as_they_were_written() {
+    let text = "Run\n\n```sh\na  b\u{a0}c\n  d\n```\n\n- in a list:\n\n  > Hello **you**,\n  >\n  > bye\n\n    code";
+    let mut item = line(ItemKind::Final, "x");
+    (item.id, item.text) = ("row 1".into(), text.into());
+    let mut shown = Conversation { items: vec![item], ..Conversation::default() };
+    let copied = |shown: &Conversation, key: &str| shown.words(&Press::Code(key.into()));
+    assert_eq!((copied(&shown, "0 row 1").as_deref(), copied(&shown, "1 row 1").as_deref()), (Some("a  b c\n  d"), Some("Hello you,\n\nbye")));
+    assert_eq!((copied(&shown, "9 row 1"), copied(&shown, "0 row 2"), copied(&shown, "row")), (None, None, None));
+    // Its key says it did, and no other one.
+    let plain = said(&shown.part(Part::Rows));
+    assert!(plain.contains("Code(\"0 row 1\")") && plain.contains("Code(\"1 row 1\")") && !plain.contains("Sign(Done"));
+    shown.copied = Some(Press::Code("1 row 1".into()));
+    assert_eq!(said(&shown.part(Part::Rows)).matches("Sign(Done").count(), 1);
+}
+
+#[test]
+fn what_is_written_under_him_is_said_and_everything_stops_only_once_asked() {
+    let more = |id: &str| Update::More { run: "r".into(), messages: Vec::new(), lines: vec![TranscriptItem { id: id.into(), text: id.into(), kind: ItemKind::Final, ..TranscriptItem::default() }] };
+    let mut shown = Conversation { items: vec![line(ItemKind::Final, "one")], ..Conversation::default() };
+    shown.hears(more("two"));
+    assert!(!shown.new_below, "he reads the end");
+    shown.far = true;
+    shown.hears(Update::More { run: "r".into(), messages: Vec::new(), lines: Vec::new() });
+    assert!(!shown.new_below);
+    shown.hears(more("three"));
+    assert!(shown.new_below && said(&shown.part(Part::Keys)).contains("BoxKeyNew"));
+    shown.stopping = Some(3);
+    let asked = said(&shown.part(Part::Joined));
+    assert!(asked.contains("StopAll") && asked.contains("3 agents"));
+}
+
+#[test]
+fn a_message_says_where_it_stands_until_his_agent_has_it() {
+    let stage = |id: &str, state: &str, waits: &str| Stage { id: id.into(), state: state.into(), waits: Some(waits.into()), text: Some(format!("words of {id}")), at: 50.0, action: Some("send".into()), ..Stage::default() };
+    let more = |messages: Vec<Stage>, lines: Vec<TranscriptItem>| Update::More { run: "r".into(), lines, messages };
+    let mut shown = Conversation::default();
+    shown.sends("words of a", "a".into(), 50.0);
+    let says = |shown: &Conversation, words: &str| said(&shown.part(Part::Rows)).contains(words);
+    assert!(says(&shown, "Envoi") && !says(&shown, "Retract"));
+    // One sent elsewhere is there too, once; what else was asked of the run is no message.
+    shown.hears(more(vec![stage("a", "queued", "full"), stage("b", "queued", "offline"), Stage { action: Some("stop".into()), ..stage("c", "queued", "") }], vec![]));
+    assert_eq!(shown.part(Part::Rows).len(), 2);
+    assert!(says(&shown, "occupé") && says(&shown, "rallumé") && says(&shown, "Retract(\"b\")"));
+    shown.hears(more(vec![stage("b", "received", ""), stage("a", "withdrawn", "")], vec![]));
+    assert!(says(&shown, "pas encore lu") && says(&shown, "Retiré") && !says(&shown, "Retract(\"a\")"));
+    // Read, it is a line of its record.
+    shown.hears(more(vec![stage("b", "read", "")], vec![TranscriptItem { id: "l".into(), kind: ItemKind::Sent, at: 51.0, text: "words of b".into(), message_id: Some("b".into()), ..TranscriptItem::default() }]));
+    assert_eq!(shown.part(Part::Rows).iter().map(|row| row.key.clone().unwrap_or_default()).collect::<Vec<_>>(), ["a", "l"], "one taken back stays where he wrote it");
+    // It hides nothing of what he can do next.
+    shown.hears(more(vec![], vec![TranscriptItem { id: "z".into(), kind: ItemKind::Error, at: 52.0, text: "request timed out".into(), ..TranscriptItem::default() }]));
+    assert!(says(&shown, "GoOn"));
+    // One the server let go of leaves again as another; one it never answered, as the same.
+    shown.hears(more(vec![stage("d", "failed", "")], vec![]));
+    assert!(!says(&shown, "Again(\"d\")"), "an old one is not brought back");
+    shown.stands(Stage { at: 60.0, ..stage("e", "failed", "") });
+    assert_eq!(shown.again("e", "f".into()).map(|mine| (mine.key, mine.text)), Some(("f".into(), "words of e".into())));
+    shown.leaves("f", true);
+    assert_eq!(shown.again("f", "g".into()).map(|mine| mine.key), Some("f".into()));
 }
 
 #[test]
@@ -82,7 +175,7 @@ fn his_message_is_drawn_once_and_can_be_sent_again() {
     assert_eq!(shown.sends("  \n", "k0".into(), 10.0), None);
     let mine = shown.sends(" hello ", "k1".into(), 10.0).unwrap();
     assert_eq!((mine.text.as_str(), shown.part(Part::Rows).len()), ("hello", 1));
-    let more = |id: &str, text: &str, at: f64, message: Option<&str>| Update::More { run: "r".into(), lines: vec![TranscriptItem { id: id.into(), kind: ItemKind::Sent, text: text.into(), at, message_id: message.map(Into::into), ..TranscriptItem::default() }] };
+    let more = |id: &str, text: &str, at: f64, message: Option<&str>| Update::More { run: "r".into(), messages: Vec::new(), lines: vec![TranscriptItem { id: id.into(), kind: ItemKind::Sent, text: text.into(), at, message_id: message.map(Into::into), ..TranscriptItem::default() }] };
     // The same words, said earlier, are another message.
     shown.hears(more("old", "hello", 1.0, None));
     assert_eq!(shown.leaving.len(), 1);

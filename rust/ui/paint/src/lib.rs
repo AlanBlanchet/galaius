@@ -12,6 +12,9 @@ use gpui_kit::*;
 
 pub mod talking;
 
+/// The face of what is written in fixed-width letters (`letters/code`): the drawing side knows a face by its own name alone.
+const CODE: &str = "JetBrains Mono";
+
 type Pressed = Rc<dyn Fn(&Press, &mut Window, &mut App)>;
 type Written = Rc<dyn Fn(&Field) -> AnyElement>;
 type Gone = Rc<dyn Fn(&str, &mut Window, &mut App)>;
@@ -77,7 +80,7 @@ impl Painter {
             .when_some(style.least, |on, least| on.min_h(px(least)))
             .when(style.wraps, |on| on.flex_wrap())
             .when(style.lines > 0, |on| on.line_clamp(usize::from(style.lines)))
-            .when(style.mono, |on| on.font_family("monospace"))
+            .when(style.mono, |on| on.font_family(CODE))
     }
 
     /// The words of `runs`, and how each stretch of them is written.
@@ -88,7 +91,7 @@ impl Painter {
             text.push_str(&run.text);
             let at = from..text.len();
             if run.code {
-                faces.push((at.clone(), "monospace".into()));
+                faces.push((at.clone(), CODE.into()));
             }
             styles.push((
                 at,

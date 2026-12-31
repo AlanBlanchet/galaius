@@ -1,6 +1,7 @@
 //! The /v1 client a galaius UI reads through: one signed-in session, every question a type of its own (`Ask`, in `api`)
 //! that names its path and its answer.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
@@ -13,11 +14,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::api::{instant, Bootstrap, FirstPage, OldPage, StreamPage};
+use crate::api::{Bootstrap, FirstPage, OldPage, StreamPage};
 use crate::platform::{Call, Kept, Pending, Platform, Reply, Store};
+use crate::read::Read;
 use crate::shelf::{Shelf, Slot};
 use crate::state::Snapshot;
 use crate::tokens::Theme;
@@ -98,7 +100,7 @@ impl Error {
 }
 
 /// A server address as written (`https://host`, `http://127.0.0.1:8817`), without its trailing slash.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Read)]
 pub struct Server(String);
 
 impl Server {
@@ -150,13 +152,12 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 /// A session of his on `server`: what every request carries back (`cookie`=`token`), and what its renewal needs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Read)]
 pub struct Session {
     pub server: Server,
     pub cookie: String,
     pub token: String,
     pub csrf_token: String,
-    #[serde(deserialize_with = "instant")]
     pub expires_at: DateTime<Utc>,
 }
 
@@ -210,10 +211,9 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(staged, path)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Read)]
 struct Renewal {
     csrf_token: String,
-    #[serde(deserialize_with = "instant")]
     session_expires_at: DateTime<Utc>,
 }
 
@@ -285,6 +285,33 @@ pub trait Ask {
     /// Its answer read from the reply.
     fn read(reply: Reply) -> Result<Self::Answer, Error> {
         reply.json()
+    }
+}
+
+/// An answer of any kind, as its own question reads it.
+type Found = Box<dyn Any + Send>;
+
+fn read<A: Ask>(reply: Reply) -> Result<Found, Error> {
+    A::read(reply).map(|answer| Box::new(answer) as Found)
+}
+
+fn told<A: Ask>(found: Found) -> A::Answer {
+    *found.downcast().expect("read by its own question")
+}
+
+/// A question whatever its kind: what sends it is written once, not once a kind (a page downloads it).
+struct Asked {
+    path: String,
+    body: Option<Body>,
+    key: Option<String>,
+    over: Option<String>,
+    keeps: bool,
+    read: fn(Reply) -> Result<Found, Error>,
+}
+
+impl Asked {
+    fn of<A: Ask>(ask: &A) -> Self {
+        Self { path: ask.path(), body: ask.body(), key: ask.key().map(str::to_owned), over: ask.over().map(str::to_owned), keeps: ask.keeps(), read: read::<A> }
     }
 }
 
@@ -406,11 +433,11 @@ impl<P: Platform> Client<P> {
         }
     }
 
-    fn slot(&self, ask: &impl Ask) -> Option<Slot<P>> {
-        if !ask.keeps() {
+    fn slot(&self, asked: &Asked) -> Option<Slot<P>> {
+        if !asked.keeps {
             return None;
         }
-        self.shelf.borrow().as_ref().map(|shelf| shelf.slot(&ask.path(), self.language.get()))
+        self.shelf.borrow().as_ref().map(|shelf| shelf.slot(&asked.path, self.language.get()))
     }
 
     /// Signed in: the session kept from an earlier start, else (or when `again`) a new one, and what the server says of its
@@ -448,7 +475,7 @@ impl<P: Platform> Client<P> {
 
     /// Who signed in, their session renewed when it ends within the hour.
     async fn open(&self) -> Result<Bootstrap, Error> {
-        let bootstrap = self.sent(&crate::api::Boot).await?;
+        let bootstrap = self.sent(&Asked::of(&crate::api::Boot)).await.map(told::<crate::api::Boot>)?;
         {
             let mut session = self.session.borrow_mut();
             session.csrf_token.clone_from(&bootstrap.csrf_token);
@@ -464,16 +491,22 @@ impl<P: Platform> Client<P> {
         Ok(bootstrap)
     }
 
-    /// `ask`'s answer; asked now, whenever it is awaited. Once the program that keeps the session has renewed it, the one
-    /// before is never sent again: used past the server's grace, it ends the whole session.
+    /// `ask`'s answer; asked now, whenever it is awaited.
     pub fn ask<A: Ask + 'static>(&self, ask: A) -> Pending<Result<A::Answer, Error>> {
+        let answer = self.answer(Asked::of(&ask));
+        Box::pin(async move { answer.await.map(told::<A>) })
+    }
+
+    /// Once the program that keeps the session has renewed it, the one before is never sent again: used past the server's
+    /// grace, it ends the whole session.
+    fn answer(&self, asked: Asked) -> Pending<Result<Found, Error>> {
         if self.kept_only {
-            let held = self.slot(&ask).and_then(|slot| slot.held()).ok_or_else(|| Error::Unreadable("nothing is kept of it".into()));
-            return Box::pin(std::future::ready(held.and_then(A::read)));
+            let held = self.slot(&asked).and_then(|slot| slot.held()).ok_or_else(|| Error::Unreadable("nothing is kept of it".into()));
+            return Box::pin(std::future::ready(held.and_then(asked.read)));
         }
         let (client, held) = (self.clone(), self.session.borrow().token.clone());
         let renewed = !self.platform.keeps_session() && self.successor(&held).is_some();
-        let sent = (!renewed).then(|| self.sent(&ask));
+        let sent = (!renewed).then(|| self.sent(&asked));
         Box::pin(async move {
             if let Some(sent) = sent {
                 match sent.await {
@@ -482,7 +515,7 @@ impl<P: Platform> Client<P> {
                 }
             }
             client.follow(&held).await?;
-            client.sent(&ask).await
+            client.sent(&asked).await
         })
     }
 
@@ -508,13 +541,13 @@ impl<P: Platform> Client<P> {
         Ok(())
     }
 
-    fn sent<A: Ask + 'static>(&self, ask: &A) -> Pending<Result<A::Answer, Error>> {
-        let mut call = self.call(&ask.path(), ask.body(), ask.key());
-        call.headers.extend(ask.over().map(|version| ("if-match", version.to_owned())));
-        let slot = self.slot(ask);
+    fn sent(&self, asked: &Asked) -> Pending<Result<Found, Error>> {
+        let mut call = self.call(&asked.path, asked.body.clone(), asked.key.as_deref());
+        call.headers.extend(asked.over.clone().map(|version| ("if-match", version)));
+        let (slot, read) = (self.slot(asked), asked.read);
         call.headers.extend(slot.as_ref().and_then(Slot::version).map(|version| ("if-none-match", version)));
         self.platform.call(call, move |reply| {
-            A::read(match slot {
+            read(match slot {
                 Some(slot) => slot.taken(reply)?,
                 None => reply.taken()?,
             })

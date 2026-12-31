@@ -3,6 +3,7 @@
 //! `Style`, never a screen: a new screen adds nothing to it.
 
 pub mod conversation;
+pub mod failure;
 pub mod look;
 pub mod node;
 pub mod prose;

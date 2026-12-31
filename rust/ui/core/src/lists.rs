@@ -5,12 +5,13 @@ use std::marker::PhantomData;
 
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::client::{decode, encode, said_of, Ask, Body, Error, Server};
 use crate::file::{ending, Shown};
 use crate::places::reach::Standing;
 use crate::platform::Reply;
+use crate::read::Read;
 
 /// A thing the server lists whole.
 pub trait Listed: Clone + PartialEq + 'static {
@@ -54,7 +55,7 @@ impl<T: Listed> Ask for All<T> {
 /// An answer that names its rows' field, as the rows.
 macro_rules! page {
     ($page:ident { $field:ident } of $row:ty) => {
-        #[derive(Debug, Clone, Deserialize)]
+        #[derive(Debug, Clone, Read)]
         pub struct $page {
             pub $field: Vec<$row>,
         }
@@ -68,14 +69,14 @@ macro_rules! page {
 }
 
 /// Something with an id and a name, as an answer points at it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Named {
     pub id: String,
     pub name: String,
 }
 
 /// One ready answer of an item.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Choice {
     pub key: String,
     pub label: String,
@@ -85,7 +86,7 @@ pub struct Choice {
 }
 
 /// A file an item comes with, and the address it is read at.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Joined {
     pub name: String,
     pub url: String,
@@ -106,7 +107,7 @@ impl Joined {
 }
 
 /// Where an item stands in its conversation.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Anchor {
     pub run: String,
     /// When it was told, on the conversation's clock (s).
@@ -115,7 +116,7 @@ pub struct Anchor {
 }
 
 /// What waits on him, or that an agent wants him to see (`GET /v1/workspaces/{w}/for-you`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Waiting {
     pub id: String,
     pub text: String,
@@ -318,7 +319,7 @@ impl Ask for Answered {
 }
 
 /// What puts a run in a project, whole: a folder of his, or one thing by its id. Written back as it was read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Read, Serialize)]
 pub struct Rule {
     #[serde(default)]
     pub kind: String,
@@ -329,7 +330,7 @@ pub struct Rule {
 }
 
 /// A project he sees (`GET /v1/workspaces/{w}/projects`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Project {
     pub id: String,
     pub name: String,
@@ -355,7 +356,7 @@ impl Listed for Project {
 }
 
 /// A computer of his (`GET /v1/workspaces/{w}/machines`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Machine {
     pub id: String,
     pub name: String,
@@ -395,7 +396,7 @@ impl Listed for Machine {
 }
 
 /// One kind of action of a connector, and how far agents may take it (`allowed`, `tap`: he is asked first, `off`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Reach {
     #[serde(default)]
     pub kind: String,
@@ -409,7 +410,7 @@ pub struct Reach {
 }
 
 /// A service his agents may use (`GET /v1/workspaces/{w}/connector-permissions`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Connector {
     pub id: String,
     /// The service's key, for its mark.
@@ -447,7 +448,7 @@ impl Listed for Connector {
 }
 
 /// A service he may connect.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Service {
     pub key: String,
     pub name: String,
@@ -477,7 +478,7 @@ impl Service {
 }
 
 /// Where Galaius can write to him outside its own window (`GET /v1/account/channels`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Channel {
     pub kind: String,
     /// His server has a way into it.
@@ -486,7 +487,7 @@ pub struct Channel {
     pub paired: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Channels {
     pub channels: Vec<Channel>,
 }
@@ -501,7 +502,7 @@ impl Listed for Service {
 }
 
 /// What a catalog entry is saved as.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct SavedAs {
     pub kind: String,
     #[serde(default)]
@@ -509,7 +510,7 @@ pub struct SavedAs {
 }
 
 /// A place his agents may read once he connects it: a mailbox, a drive, a bucket.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Source {
     pub id: String,
     pub kind: String,

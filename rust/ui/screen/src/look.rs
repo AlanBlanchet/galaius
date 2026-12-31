@@ -149,7 +149,9 @@ looks! {
     OverTitle Style { along: Along::Flow, letters: (20.0, 28.0, 700), pad: [8.0, 0.0, 8.0, 0.0], ..PLAIN };
     Asked Style { along: Along::Flow, ground: Some(Colour::Mine), round: [14.0; 4], pad: [12.0, 16.0, 12.0, 16.0], out: [0.0, 0.0, 12.0, 0.0], letters: (16.0, 24.8, 400), ..PLAIN };
     AskedWords Style { along: Along::Flow, lines: 3, ..PLAIN };
-    Step Style { along: Along::Across, place: Place::Start, gap: 8.0, pad: [6.0, 0.0, 6.0, 0.0], ..PLAIN };
+    Step Style { along: Along::Across, place: Place::Middle, gap: 8.0, pad: [4.0, 0.0, 4.0, 0.0], least: Some(44.0), ..PLAIN };
+    /// What of a line is read whole: its head, then each of its two sides.
+    StepSide Style { along: Along::Flow, ink: Some(Colour::Quiet), letters: (14.0, 20.0, 600), pad: [8.0, 0.0, 4.0, 0.0], ..PLAIN };
     StepHour Style { along: Along::Flow, ink: Some(Colour::Quiet), letters: (12.0, 20.0, 400), ..PLAIN };
     StepWords Style { along: Along::Flow, grows: true, ..PLAIN };
     Said Style { pad: [8.0, 0.0, 0.0, 0.0], letters: (16.0, 25.0, 400), ..PLAIN };
@@ -164,6 +166,8 @@ looks! {
     Mine Style { place: Place::End, gap: 4.0, out: [32.0, 0.0, 8.0, 0.0], ..PLAIN };
     Bubble Style { gap: 12.0, pad: [12.0, 16.0, 12.0, 16.0], ground: Some(Colour::Mine), round: [22.0, 22.0, 4.0, 22.0], letters: (16.0, 24.8, 400), share: Some(80.0), ..PLAIN };
     When Style { ink: Some(Colour::Quiet), letters: (12.0, 16.0, 400), pad: [4.0, 0.0, 4.0, 0.0], ..PLAIN };
+    /// The same place with a key beside it.
+    Under Style { along: Along::Across, place: Place::Middle, ..PLAIN };
     /// The same place, when it is a key.
     Again Style { ink: Some(Colour::Accent), letters: (14.0, 20.0, 600), pad: [12.0, 8.0, 12.0, 8.0], least: Some(44.0), ..PLAIN };
     /// The one line of a request's work.
@@ -197,6 +201,11 @@ looks! {
     Item Style { out: [0.0, 0.0, 4.0, 0.0], ..PLAIN };
     Quote Style { pad: [0.0, 0.0, 0.0, 16.0], out: [0.0, 0.0, 12.0, 0.0], ink: Some(Colour::Quiet), ..PLAIN };
     Code Style { pad: [12.0, 16.0, 12.0, 16.0], out: [0.0, 0.0, 12.0, 0.0], ground: Some(Colour::Card), round: [14.0; 4], letters: (14.0, 21.0, 400), mono: true, slides: true, ..PLAIN };
+    /// Code or a quote with its copy key at its side.
+    Kept Style { along: Along::Across, place: Place::Start, ground: Some(Colour::Card), round: [14.0; 4], out: [0.0, 0.0, 12.0, 0.0], widest: Some(MEASURE), ..PLAIN };
+    KeptCode Style { pad: [12.0, 0.0, 12.0, 16.0], letters: (14.0, 21.0, 400), mono: true, slides: true, grows: true, ..PLAIN };
+    KeptQuote Style { pad: [12.0, 0.0, 0.0, 16.0], grows: true, ..PLAIN };
+    KeptKey Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], ink: Some(Colour::Quiet), least: Some(44.0), ..PLAIN };
     Table Style { out: [0.0, 0.0, 12.0, 0.0], letters: (15.0, 22.0, 400), slides: true, ..PLAIN };
     Line PLAIN;
     HeadCell Style { along: Along::Flow, pad: [6.0, 12.0, 6.0, 0.0], letters: (0.0, 0.0, 600), ..PLAIN };
@@ -229,6 +238,12 @@ looks! {
     BoxKey Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], round: [14.0; 4], least: Some(44.0), ..PLAIN };
     BoxKeyOff Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], ink: Some(Colour::Line), least: Some(44.0), ..PLAIN };
     BoxKeyLit Style { along: Along::Across, place: Place::Middle, pad: [12.0; 4], round: [14.0; 4], ink: Some(Colour::Bad), ground: Some(Colour::Faint), least: Some(44.0), ..PLAIN };
+    BoxKeyNew Style { along: Along::Across, place: Place::Middle, gap: 6.0, pad: [4.0, 12.0, 4.0, 12.0], round: [14.0; 4], ink: Some(Colour::Accent), ground: Some(Colour::Mine), letters: (14.0, 20.0, 600), least: Some(44.0), ..PLAIN };
+    /// A turn that ended badly, what it says and its keys; the question before everything stops.
+    Failed Style { along: Along::Across, place: Place::Middle, gap: 8.0, pad: [0.0, 8.0, 0.0, 8.0], least: Some(44.0), out: [8.0, 0.0, 0.0, 0.0], letters: (15.0, 22.0, 400), ..PLAIN };
+    GoOn Style { along: Along::Across, place: Place::Middle, pad: [4.0, 16.0, 4.0, 16.0], round: [14.0; 4], ground: Some(Colour::Accent), ink: Some(Colour::Card), letters: (14.0, 20.0, 600), least: Some(44.0), ..PLAIN };
+    StopAsk Style { along: Along::Across, place: Place::Middle, gap: 8.0, wraps: true, pad: [8.0, 12.0, 8.0, 12.0], round: [14.0; 4], ground: Some(Colour::Card), edge: Some(Colour::Line), letters: (15.0, 22.0, 400), ..PLAIN };
+    StopYes Style { along: Along::Across, place: Place::Middle, pad: [4.0, 16.0, 4.0, 16.0], round: [14.0; 4], ground: Some(Colour::Bad), ink: Some(Colour::Card), letters: (14.0, 20.0, 600), least: Some(44.0), ..PLAIN };
     /// A picture seen large, and the keys under it.
     Large Style { whole: true, round: [14.0; 4], ..PLAIN };
     LargeKeys Style { along: Along::Across, place: Place::Middle, gap: 8.0, wraps: true, out: [12.0, 0.0, 0.0, 0.0], ..PLAIN };

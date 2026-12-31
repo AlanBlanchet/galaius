@@ -134,7 +134,7 @@ fn signs() -> String {
 }
 
 /// The files a page asks for, as one build of the program names them.
-#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Default, galaius_ui_core::read::Read)]
 #[serde(default)]
 pub struct Files {
     pub version: String,

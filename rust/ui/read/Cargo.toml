@@ -1,0 +1,15 @@
+[package]
+name = "galaius-ui-read"
+version = "0.1.0"
+description = "`#[derive(Read)]`: a server's answer read into its type with little code (`galaius_ui_core::read`)."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = "2"

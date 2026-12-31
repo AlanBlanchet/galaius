@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::api::{Account, Bootstrap, Channel, Conversation, ItemKind, RunState, TranscriptItem, TranscriptPage};
 use crate::client::{Error, Server, Session, LIST_PAGE};
@@ -13,6 +13,7 @@ use crate::lists::Named;
 use crate::merge;
 use crate::platform::{Kept, Store};
 use crate::stream::Update;
+use crate::read::Read;
 
 /// The conversations opened lately whose lines are kept: opened again, they show at once while the stream is read.
 const HELD: usize = 16;
@@ -61,7 +62,7 @@ impl History {
 }
 
 /// A conversation's lines as last shown.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Read)]
 pub struct Held {
     pub run: String,
     pub lines: Vec<TranscriptItem>,
@@ -69,7 +70,7 @@ pub struct Held {
 }
 
 /// What a start shows before its first read: the list and the conversations last open, as the window last drew them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Read)]
 pub struct Snapshot {
     pub account: Option<Account>,
     pub workspace: Option<String>,
@@ -734,7 +735,7 @@ mod tests {
     }
 
     fn opened(run: &str, lines: &[&str], older: Option<i64>) -> Event {
-        Event::Stream(Update::Opened { run: run.into(), lines: lines.iter().map(|text| line(text)).collect(), channel: Channel::Pc("m".into()), older })
+        Event::Stream(Update::Opened { run: run.into(), messages: Vec::new(), lines: lines.iter().map(|text| line(text)).collect(), channel: Channel::Pc("m".into()), older })
     }
 
     fn ids(rows: &[&Conversation]) -> Vec<String> {
@@ -936,10 +937,10 @@ mod tests {
         state.apply(Event::Selected("a".into()));
         state.apply(opened("a", &["1"], None));
         assert_eq!(state.apply(Event::Selected("b".into())), Effect::Follow("b".into()));
-        state.apply(Event::Stream(Update::More { run: "a".into(), lines: vec![line("late")] }));
+        state.apply(Event::Stream(Update::More { run: "a".into(), messages: Vec::new(), lines: vec![line("late")] }));
         assert!(state.lines.is_empty());
         state.apply(opened("b", &["b1"], None));
-        state.apply(Event::Stream(Update::More { run: "b".into(), lines: vec![line("b2")] }));
+        state.apply(Event::Stream(Update::More { run: "b".into(), messages: Vec::new(), lines: vec![line("b2")] }));
         assert_eq!(texts(&state), ["b1", "b2"]);
         assert_eq!(state.apply(Event::Selected("b".into())), Effect::None);
     }

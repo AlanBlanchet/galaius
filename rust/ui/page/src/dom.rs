@@ -10,7 +10,7 @@ use galaius_screen::talk::{Place, Talk};
 use galaius_ui_core::platform::{Clock, Here, Pending, KEPT_PAGES};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{Document, Element, Event, HtmlInputElement, HtmlTextAreaElement, KeyboardEvent, Storage};
+use web_sys::{Document, Element, Event, HtmlElement, HtmlInputElement, HtmlTextAreaElement, KeyboardEvent, Storage};
 
 /// This near its first row (px), it is near its top.
 const AHEAD: i32 = 2400;
@@ -58,8 +58,9 @@ impl Clock for Timer {
 }
 
 /// The rows of the page made those described, in their order: one that shows the same is not touched, so what he selected
-/// and the focus stay.
-fn settle(held: &Element, rows: &[Block]) {
+/// and the focus stay. The names of those drawn anew.
+fn settle(held: &Element, rows: &[Block]) -> Vec<String> {
+    let mut anew = Vec::new();
     let mut next = held.first_element_child();
     let names: Vec<String> = rows.iter().map(|row| row.key.as_deref().map(crate::html::id).unwrap_or_default()).collect();
     for (row, name) in rows.iter().zip(&names) {
@@ -72,10 +73,18 @@ fn settle(held: &Element, rows: &[Block]) {
             Some(old) => {
                 next = old.next_element_sibling();
                 if old.get_attribute("data-v").as_deref() != Some(&crate::html::shown(row)) {
+                    anew.push(name.clone());
+                    // The key he is on stays the one he is on.
+                    let on = document().and_then(|page| page.active_element()).filter(|on| old.contains(Some(on))).and_then(|on| on.get_attribute("data-p"));
                     old.set_outer_html(&crate::html::rows(std::slice::from_ref(row)));
+                    if let Some(keys) = on.as_ref().and_then(|_| by_id(name)?.query_selector_all("[data-p]").ok()) {
+                        let same = (0..keys.length()).filter_map(|at| keys.item(at)?.dyn_into::<HtmlElement>().ok()).find(|key| key.get_attribute("data-p") == on);
+                        let _ = same.map(|key| key.focus());
+                    }
                 }
             }
             None => {
+                anew.push(name.clone());
                 let new = crate::html::rows(std::slice::from_ref(row));
                 let _ = match &next {
                     Some(before) => before.insert_adjacent_html("beforebegin", &new),
@@ -87,6 +96,20 @@ fn settle(held: &Element, rows: &[Block]) {
     while let Some(old) = next {
         next = old.next_element_sibling();
         old.remove();
+    }
+    anew
+}
+
+/// The height of each row of `names`, out of sight or not, said where the browser would guess it: it would move what he reads
+/// once it found out.
+fn measure(names: &[String]) {
+    let rows: Vec<HtmlElement> = names.iter().filter_map(|name| by_id(name)?.dyn_into().ok()).collect();
+    let say = |row: &HtmlElement, name: &str, value: &str| drop(row.style().set_property(name, value));
+    rows.iter().for_each(|row| say(row, "content-visibility", "visible"));
+    let high: Vec<f64> = rows.iter().map(|row| row.get_bounding_client_rect().height()).collect();
+    for (row, high) in rows.iter().zip(high) {
+        say(row, "contain-intrinsic-size", &format!("auto {}px", high as i32));
+        say(row, "content-visibility", "");
     }
 }
 
@@ -103,7 +126,10 @@ impl Tab {
         let top = scroll.get_bounding_client_rect().top();
         let read = (scroll.scroll_top() < -END).then(|| (0..held.children().length()).filter_map(|at| held.children().item(at)).find(|row| row.get_bounding_client_rect().bottom() > top)).flatten();
         let (name, stood) = read.map(|row| (row.id(), row.get_bounding_client_rect().top())).unwrap_or_default();
-        settle(held, blocks);
+        let anew = settle(held, blocks);
+        if !name.is_empty() {
+            measure(&anew);
+        }
         if let Some(row) = Some(name).filter(|name| !name.is_empty()).and_then(|name| by_id(&name)) {
             let moved = row.get_bounding_client_rect().top() - stood;
             if moved.abs() >= 1.0 {
@@ -138,7 +164,7 @@ impl Place for Tab {
         let Some(held) = by_id(part.name()) else { return };
         match part {
             Part::Rows => Self::settles_rows(&held, blocks),
-            _ => settle(&held, blocks),
+            _ => drop(settle(&held, blocks)),
         }
     }
 

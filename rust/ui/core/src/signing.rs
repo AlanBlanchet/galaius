@@ -1,13 +1,13 @@
 //! A document an agent of his wants signed (`…/signature-asks`): as its record says it stands, what he may do about it, and
 //! the presses that do it. A record is read by the person it was asked for alone.
 
-use serde::Deserialize;
 
 use crate::client::{encode, Body};
 use crate::lists::{Joined, Listed};
+use crate::read::Read;
 
 /// Who signs it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Signer {
     pub name: String,
     #[serde(default)]
@@ -15,14 +15,14 @@ pub struct Signer {
 }
 
 /// The service he signs in to so that it leaves from here.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Joins {
     pub key: String,
     pub name: String,
 }
 
 /// The mail his own signed document goes with.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Read)]
 pub struct Carried {
     #[serde(default)]
     pub to: String,
@@ -30,7 +30,7 @@ pub struct Carried {
     state: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Signature {
     pub id: String,
     state: String,
@@ -121,7 +121,7 @@ pub enum Deed {
 }
 
 /// What the server answers a press with.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Read)]
 pub struct Went {
     #[serde(default)]
     pub state: String,

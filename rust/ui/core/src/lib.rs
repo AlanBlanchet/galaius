@@ -1,6 +1,9 @@
 //! What every galaius UI shares: the design tokens, the /v1 types and client, the window's sign-in, the live stream of a
 //! conversation, the state a view draws, and the platforms it runs on.
 
+// What `#[derive(Read)]` writes names this crate, here too.
+extern crate self as galaius_ui_core;
+
 pub mod ahead;
 pub mod api;
 pub mod client;
@@ -12,6 +15,7 @@ pub mod lists;
 pub mod merge;
 pub mod places;
 pub mod platform;
+pub mod read;
 pub mod reads;
 pub mod shelf;
 #[cfg(all(not(target_family = "wasm"), feature = "calls"))]

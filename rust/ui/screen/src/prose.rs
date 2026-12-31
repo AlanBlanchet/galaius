@@ -3,7 +3,8 @@
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::look::Look;
-use crate::node::{block, Block, Node, Role, Run};
+use crate::node::{block, Block, Node, Press, Role, Run};
+use crate::sign::Sign;
 
 /// Blocks one inside another, at most: what an agent writes deeper stays words of the last one.
 const DEEP: usize = 64;
@@ -18,6 +19,10 @@ struct Open {
 impl Open {
     /// The words gathered become a kid: a paragraph's own words, or, beside other blocks (an item of a list), words of theirs.
     fn settle(&mut self) {
+        // The end of a code's last line opens no other.
+        if let Some(last) = self.runs.last_mut().filter(|last| self.block.look == Look::Code && last.text.ends_with('\n')) {
+            last.text.pop();
+        }
         if !self.runs.is_empty() {
             self.block.kids.push(Node::Words(std::mem::take(&mut self.runs)));
         }
@@ -109,4 +114,71 @@ pub fn read(text: &str, keeps: bool) -> Vec<Node> {
     let mut whole = open.swap_remove(0);
     whole.settle();
     whole.block.kids
+}
+
+/// Whether it is taken whole to be put elsewhere: code, or a quote (a mail, a message to send).
+fn taken(block: &Block) -> bool {
+    matches!(block.role, Role::Code | Role::Quote)
+}
+
+/// `text` as `read` gives it, each code and quote with a key that copies it (`name`: what the key is called). `of`: the key of
+/// the row it stands in; `copied`: the one just copied.
+pub fn keyed(text: &str, of: &str, name: &'static str, copied: Option<usize>) -> Vec<Node> {
+    fn keys(nodes: &mut [Node], place: &mut usize, key: &dyn Fn(usize) -> Block) {
+        for node in nodes {
+            let Node::Block(one) = node else { continue };
+            if taken(one) {
+                let look = if one.role == Role::Code { Look::KeptCode } else { Look::KeptQuote };
+                let held = Block { look, ..std::mem::take(one) };
+                *one = block(Look::Kept).with(held).with(key(*place));
+                *place += 1;
+            } else {
+                keys(&mut one.kids, place, key);
+            }
+        }
+    }
+    let mut nodes = read(text, false);
+    keys(&mut nodes, &mut 0, &|place| {
+        let sign = if copied == Some(place) { Sign::Done } else { Sign::Copy };
+        block(Look::KeptKey).press(Press::Code(format!("{place} {of}"))).named(name).with(Node::Sign(sign, Look::CopySign))
+    });
+    nodes
+}
+
+/// The words of the code or quote at `place` in `text`, as he would write them himself.
+pub fn copied(text: &str, place: usize) -> Option<String> {
+    fn find<'a>(nodes: &'a [Node], left: &mut usize) -> Option<&'a Block> {
+        nodes.iter().find_map(|node| {
+            let Node::Block(one) = node else { return None };
+            if !taken(one) {
+                return find(&one.kids, left);
+            }
+            let here = *left == 0;
+            *left = left.wrapping_sub(1);
+            here.then_some(one)
+        })
+    }
+    fn says(block: &Block, out: &mut String) {
+        for kid in &block.kids {
+            match kid {
+                Node::Words(runs) => runs.iter().for_each(|run| out.push_str(&run.text)),
+                Node::Block(one) => {
+                    says(one, out);
+                    out.push_str(match one.role {
+                        Role::Item | Role::Line => "\n",
+                        Role::Cell | Role::HeadCell => "\t",
+                        _ => "\n\n",
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    let nodes = read(text, false);
+    let mut left = place;
+    let one = find(&nodes, &mut left)?;
+    let mut out = String::new();
+    says(one, &mut out);
+    // Code is what was written, its lines and all; a shell reads a no-break space as a letter.
+    Some(out.trim_end().replace(['\u{a0}', '\u{2007}', '\u{202f}'], " "))
 }

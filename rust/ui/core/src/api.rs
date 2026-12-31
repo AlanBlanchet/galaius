@@ -5,12 +5,13 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::client::{encode, Ask, Body, Error, Server, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
 use crate::platform::Reply;
+use crate::read::{Bad, Read, Value};
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Read, Serialize)]
 pub struct Account {
     pub account_id: String,
     pub email: String,
@@ -28,25 +29,24 @@ impl Account {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Workspace {
     pub workspace_id: String,
     pub name: String,
 }
 
 /// `GET /v1/bootstrap`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Bootstrap {
     pub account: Account,
     pub workspaces: Vec<Workspace>,
     pub current_workspace_id: String,
     pub csrf_token: String,
-    #[serde(deserialize_with = "instant")]
     pub session_expires_at: DateTime<Utc>,
 }
 
 /// galaius-core `RunState`: how every reader says where a run stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Read, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunState {
     Working,
@@ -66,7 +66,7 @@ impl RunState {
 }
 
 /// One row of `GET /v1/workspaces/{w}/project-conversations`.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Read, Serialize)]
 pub struct Conversation {
     pub run_id: String,
     pub title: String,
@@ -118,7 +118,7 @@ pub struct Conversation {
 }
 
 /// One of the runs a conversation went on through.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read, Serialize)]
 pub struct Part {
     pub run_id: String,
 }
@@ -169,7 +169,7 @@ impl Conversation {
 }
 
 /// galaius-core `TranscriptItem` kinds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Read, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemKind {
     Said,
@@ -197,7 +197,7 @@ pub const RESUMED: &str = "Resumed after your run was cut (";
 const NO_REPLY: [&str; 3] = ["[no reply]", "No response requested.", "No response requested"];
 
 /// galaius-core `TranscriptItem`: one line of a run as a person reads it.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Read, Serialize)]
 pub struct TranscriptItem {
     /// The line's name, given by the server from the run's record: the same whichever read hands it over (`merge`).
     #[serde(default)]
@@ -279,7 +279,7 @@ impl TranscriptItem {
 }
 
 /// galaius-core `TranscriptMedia`: a picture or a file of a line, and where its bytes are read.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read, Serialize)]
 pub struct Media {
     /// Its key among the run's.
     pub name: String,
@@ -294,7 +294,7 @@ pub struct Media {
     pub size: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Read, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MediaKind {
     #[default]
@@ -359,7 +359,7 @@ pub struct Upload {
 }
 
 /// A file the server keeps, as a message names it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read, Serialize)]
 pub struct Attached {
     pub key: String,
     pub name: String,
@@ -387,7 +387,7 @@ pub struct Transcribe {
 }
 
 /// What was written down of it, and what that cost (None: not known).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Said {
     pub text: String,
     #[serde(default)]
@@ -413,7 +413,7 @@ impl Ask for Transcribe {
 }
 
 /// Whether the server can write down what he says now, with whom, and why it cannot.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Hears {
     pub ready: bool,
     #[serde(default)]
@@ -422,8 +422,26 @@ pub struct Hears {
     pub reason: Option<String>,
 }
 
+/// Where a message he sent stands: known by its key, `queued`, `received` by its computer, `read`, `failed` or `withdrawn`.
+#[derive(Debug, Clone, Default, PartialEq, Read)]
+#[serde(default)]
+pub struct Stage {
+    pub id: String,
+    pub at: f64,
+    pub state: String,
+    /// `send`, or what else was asked of the run.
+    pub action: Option<String>,
+    /// What it waits for: « offline », « silent », « service », « full ».
+    pub waits: Option<String>,
+    /// How far one he took back had got.
+    pub withdrawal: Option<String>,
+    /// Past it (s), one still queued never left.
+    pub until: Option<f64>,
+    pub text: Option<String>,
+}
+
 /// A window of a run's stream: a PC's, or the mirror's (whose cold read says its lines as `transcript`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct StreamWindow {
     #[serde(default)]
     pub cursor: Option<i64>,
@@ -433,6 +451,9 @@ pub struct StreamWindow {
     pub transcript: Vec<TranscriptItem>,
     #[serde(default)]
     pub seen: Option<String>,
+    /// His last messages, each where it stands.
+    #[serde(default)]
+    pub messages: Vec<Stage>,
     /// A cold read from inside a long run: the byte its first line starts at, the older page just before it (a PC says
     /// `before`, the mirror `transcript_before`); absent: the run's start is in the window.
     #[serde(default)]
@@ -464,7 +485,7 @@ fn plain(lines: Vec<TranscriptItem>, begins: bool) -> Vec<TranscriptItem> {
 
 /// `GET …/{run}/transcript?before=`: the lines just older than a byte, oldest first, and the byte to ask next (None: the
 /// run's start).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct TranscriptPage {
     #[serde(default)]
     pub items: Vec<TranscriptItem>,
@@ -479,14 +500,14 @@ impl TranscriptPage {
 }
 
 /// `GET …/project-conversations/count`: how many rows the list holds in all (its search the same).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Read)]
 pub struct ConversationCount {
     pub count: u64,
 }
 
 /// `GET /v1/workspaces/{w}/project-conversations/{run}/events?page=`: the first window, and the channel that answered it
 /// (`machine_id`: one of his PCs; null: the server's mirror).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct StreamPage {
     /// The run it is the page of: a conversation goes on through several.
     #[serde(default)]
@@ -523,7 +544,7 @@ impl Channel {
 const FACTS: usize = 500;
 
 /// What a run's record says of one of its steps: how it went (None: still at work), and its size.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Read)]
 #[serde(default)]
 pub struct StepFact {
     pub at: f64,
@@ -538,7 +559,7 @@ pub struct StepFact {
 }
 
 /// A step as its run's page reads it: with the texts it was given and returned.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Read)]
 pub struct StepRead {
     /// Its number in its run.
     #[serde(default)]
@@ -562,7 +583,7 @@ pub struct StepRead {
     pub child_run_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Read)]
 pub struct StepText {
     pub text: String,
     /// Longer than said here.
@@ -571,7 +592,7 @@ pub struct StepText {
 }
 
 /// A stretch of a run's steps.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct StepsRead {
     #[serde(default)]
     pub steps: Vec<StepRead>,
@@ -617,7 +638,7 @@ impl Ask for Boot {
 }
 
 /// What he asked in a conversation, and where it stands.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Request {
     pub words: String,
     /// `answered`, `working`, `not_sent`; None: unanswered.
@@ -627,14 +648,14 @@ pub struct Request {
 }
 
 /// Where a message stands in its conversation.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Entry {
     pub run: String,
     pub at: f64,
 }
 
 /// A page of his requests, the newest last; `next`: where the page before it starts.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Read)]
 pub struct RequestPage {
     pub items: Vec<Request>,
     #[serde(default)]
@@ -642,7 +663,7 @@ pub struct RequestPage {
 }
 
 /// How one line of what is planned stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Read)]
 #[serde(rename_all = "snake_case")]
 pub enum Standing {
     Todo,
@@ -656,7 +677,7 @@ pub enum Standing {
 }
 
 /// One line of what is planned for his newest request.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Planned {
     pub words: String,
     pub state: Standing,
@@ -676,7 +697,7 @@ pub struct Planned {
 }
 
 /// What works on his newest request.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Turn {
     /// The seconds it was worked on, true at the request's `worked_as_of`.
     #[serde(default)]
@@ -687,7 +708,7 @@ pub struct Turn {
     pub lines: Vec<Planned>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Worked {
     pub entry: Entry,
     #[serde(default, deserialize_with = "moment")]
@@ -708,7 +729,7 @@ impl Turn {
 }
 
 /// An agent at work on a computer.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Worker {
     pub run_id: String,
     pub name: String,
@@ -754,59 +775,13 @@ impl Worker {
     }
 }
 
-/// A date as the server writes it (« 2026-12-31T01:45:00.5Z », « …+01:00 »), read by its digits: a page carries no other reader of
-/// dates for the one it needs.
-pub(crate) fn instant<'de, D: serde::Deserializer<'de>>(read: D) -> Result<DateTime<Utc>, D::Error> {
-    let said = String::deserialize(read)?;
-    written(&said).ok_or_else(|| serde::de::Error::custom("not a date"))
-}
-
-fn written(said: &str) -> Option<DateTime<Utc>> {
-    // « +262142-12-31 »: a year of more than four digits (the last date there is) carries its sign.
-    let (year, said) = match said.strip_prefix('+') {
-        Some(long) => long.split_at_checked(long.find('-')?)?,
-        None => said.split_at_checked(4)?,
-    };
-    let year = Some(year).filter(|year| year.bytes().all(|one| one.is_ascii_digit()))?.parse().ok()?;
-    let number = |from: usize, to: usize| said.get(from..to).filter(|digits| digits.bytes().all(|one| one.is_ascii_digit()))?.parse::<u32>().ok();
-    let marks = said.as_bytes();
-    if marks.len() < 16 || (marks[0], marks[3], marks[9], marks[12]) != (b'-', b'-', b':', b':') || !matches!(marks[6], b'T' | b't' | b' ') {
-        return None;
-    }
-    let day = chrono::NaiveDate::from_ymd_opt(year, number(1, 3)?, number(4, 6)?)?;
-    let rest = said.get(15..)?;
-    let zone = rest.trim_start_matches(|one: char| one == '.' || one.is_ascii_digit());
-    let digits = rest[..rest.len() - zone.len()].trim_start_matches('.');
-    let nanos = digits.bytes().chain(std::iter::repeat(b'0')).take(9).fold(0, |held, digit| held * 10 + u32::from(digit - b'0'));
-    let at = day.and_hms_nano_opt(number(7, 9)?, number(10, 12)?, number(13, 15)?, nanos)?.and_utc();
-    let ahead = match (zone, zone.as_bytes()) {
-        ("Z" | "z", _) => 0,
-        (_, [sign @ (b'+' | b'-'), _, _, b':', _, _]) => {
-            let from = said.len() - 5;
-            let minutes = i64::from(number(from, from + 2)? * 60 + number(from + 3, from + 5)?);
-            if *sign == b'+' { minutes } else { -minutes }
-        }
-        _ => return None,
-    };
-    at.checked_sub_signed(chrono::Duration::try_minutes(ahead)?)
-}
-
 /// A moment, in seconds since 1970 or as a date.
-fn moment<'de, D: serde::Deserializer<'de>>(read: D) -> Result<Option<f64>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Moment {
-        Seconds(f64),
-        Date(DateTime<Utc>),
-    }
-    Ok(Option::<Moment>::deserialize(read)?.map(|moment| match moment {
-        Moment::Seconds(seconds) => seconds,
-        Moment::Date(date) => date.timestamp_millis() as f64 / 1000.0,
-    }))
+fn moment(from: &Value, bad: &mut Bad) -> Option<f64> {
+    from.as_f64().or_else(|| Option::<DateTime<Utc>>::read(from, bad).map(|date| date.timestamp_millis() as f64 / 1000.0))
 }
 
 /// Which pictures his organisations and people have (`kind` → id → the picture's digest).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Read)]
 pub struct Images {
     #[serde(default)]
     workspace: BTreeMap<String, String>,
@@ -922,7 +897,7 @@ asks! {
 }
 
 /// A message the server kept (202): whether it `waits` for something (« offline »: its computer to be back).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Read)]
 pub struct Kept {
     #[serde(default)]
     pub waits: String,
@@ -1026,7 +1001,7 @@ impl Ask for Continue {
 }
 
 /// Whether a conversation of a project can start on a computer now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Read)]
 #[serde(rename_all = "snake_case")]
 pub enum Placed {
     Ready,
@@ -1041,7 +1016,7 @@ pub enum Placed {
 }
 
 /// One of his computers, for a project.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Placement {
     pub machine_id: String,
     pub name: String,
@@ -1055,7 +1030,7 @@ pub struct Placement {
 }
 
 /// What an agent runs with, as its bill reads it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct Uses {
     /// `subscription`, `local`, `metered_api`.
     #[serde(default)]
@@ -1067,7 +1042,7 @@ pub struct Uses {
 }
 
 /// How a start went: its run, or the launch the server holds until it can start (its project put on a computer first).
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Read)]
 pub struct Launched {
     #[serde(default)]
     pub run_id: Option<String>,
@@ -1117,7 +1092,7 @@ impl Ask for Forget {
 pub const EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// What a conversation's next turn runs on.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Read)]
 pub struct RunsOn {
     #[serde(default)]
     pub provider: Option<String>,
@@ -1172,7 +1147,7 @@ pub fn model_name(id: &str) -> String {
 }
 
 /// An agent of a project's team.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct Teammate {
     pub id: String,
     pub name: String,
@@ -1182,7 +1157,7 @@ pub struct Teammate {
 }
 
 /// Who works on a project.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Read)]
 pub struct ProjectTeam {
     #[serde(default)]
     pub agents: Vec<Teammate>,
@@ -1212,6 +1187,27 @@ impl Ask for Stop {
     }
 }
 
+/// A message his agent did not read yet, taken back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Retract {
+    pub workspace: String,
+    pub channel: Channel,
+    pub run: String,
+    pub message: String,
+}
+
+impl Ask for Retract {
+    type Answer = Stage;
+
+    fn path(&self) -> String {
+        format!("{}/messages/{}/retract", self.channel.path(&self.workspace, &self.run), encode(&self.message))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::Json(serde_json::json!({})))
+    }
+}
+
 /// Where a workspace's conversations are listed: all of them, or one project's.
 fn list_path(workspace: &str, project: Option<&str>) -> String {
     match project {
@@ -1233,7 +1229,7 @@ fn list_query(query: &str, before: Option<DateTime<Utc>>, limit: Option<u32>) ->
 }
 
 /// `POST /v1/auth/window/token`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Read)]
 pub struct WindowSession {
     pub token: String,
     pub cookie: String,
@@ -1359,16 +1355,6 @@ mod tests {
         let ended = |text: &str| TranscriptItem { at: 1.0, kind: ItemKind::Final, text: text.into(), tool: None, input: String::new(), message_id: None, media: vec![], ..Default::default() };
         assert_eq!(["", " [no reply]\n", "No.", "[no reply] but"].map(|text| ended(text).silent()), [true, true, false, false]);
         assert_eq!(["Sent.\n\n[no reply]\n", "One.\nTwo.", "[no reply]"].map(|text| ended(text).plain().text), ["Sent.", "One.\nTwo.", "[no reply]"]);
-    }
-
-    #[test]
-    fn a_date_reads_as_the_library_reads_it_and_what_is_none_is_refused() {
-        for said in ["2026-12-31T01:45:00Z", "2099-01-01T00:00:00.123456Z", "2026-02-28T23:59:59.5+01:30", "2024-02-29T00:00:00-05:00", "2026-12-31 01:45:00.000000001Z", "+262142-12-31T23:59:59.999999999Z", "+12026-01-02T03:04:05Z"] {
-            assert_eq!(super::written(said), said.parse::<DateTime<Utc>>().ok(), "{said}");
-        }
-        for none in ["", "2026-12-31", "2026-12-31T01:45:00", "2026-02-30T00:00:00Z", "2026-12-31T25:00:00Z", "2026-12-31T01:45:00é", "20é6-12-31T01:45:00Z", "2026-12-31T01:45:00+0100", "+-12-31T01:45:00Z", "+99999999999-12-31T01:45:00Z", "+2026"] {
-            assert_eq!(super::written(none), None, "{none}");
-        }
     }
 
     #[test]

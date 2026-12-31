@@ -22,6 +22,7 @@ mod web;
 #[cfg(target_family = "wasm")]
 pub use web::KEPT_PAGES;
 
+
 #[cfg(not(target_family = "wasm"))]
 pub use crate::host::app as opener;
 #[cfg(all(not(target_family = "wasm"), feature = "calls"))]

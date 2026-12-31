@@ -2458,6 +2458,7 @@ dependencies = [
  "form_urlencoded",
  "futures-channel",
  "futures-util",
+ "galaius-ui-read",
  "getrandom 0.4.3",
  "js-sys",
  "regex",
@@ -2472,6 +2473,15 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "galaius-ui-read"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

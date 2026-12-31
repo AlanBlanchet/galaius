@@ -2,7 +2,7 @@
 
 use galaius_screen::conversation::{Conversation, Facts, Older, Over, Project, Record};
 use galaius_ui_core::api::StreamPage;
-use serde::Deserialize;
+use galaius_ui_core::read::Read;
 
 use crate::sheet::{page, Answer, Files};
 
@@ -15,7 +15,7 @@ pub enum Undrawn {
 }
 
 /// The question, version 1: a field it does not know is left, one that is missing is empty.
-#[derive(Default, Deserialize)]
+#[derive(Default, Read)]
 #[serde(default)]
 struct Asked {
     screen: String,

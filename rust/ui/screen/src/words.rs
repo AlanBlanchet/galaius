@@ -6,6 +6,15 @@ galaius_ui_core::words! {
     pub trait Words {
         sent_not: "Ce message n’est pas parti. Réessayer", "This message did not leave. Try again";
         sending: "Envoi…", "Sending…";
+        saved: "Enregistré", "Saved";
+        waits_full: "Gardé : l’ordinateur est occupé, il partira tout seul", "Kept: the computer is busy, it goes by itself";
+        not_read: "Reçu, pas encore lu", "Received, not read yet";
+        has_it: "L’agent a votre message", "The agent has your message";
+        taken_back: "Retiré", "Taken back";
+        back_later: "Sera retiré quand l’ordinateur répondra", "Will be taken back when the computer answers";
+        take_back: "Retirer", "Take back";
+        take_back_not: "Il n’a pas pu être retiré", "It could not be taken back";
+        not_sent: "Non envoyé", "Not sent";
         waits_pc: "Gardé : il partira quand l’ordinateur sera rallumé", "Kept: it leaves when the computer is back on";
         work_done: "Travail terminé", "Work done";
         at_work: "Au travail", "At work";
@@ -68,5 +77,39 @@ galaius_ui_core::words! {
         answered: "Votre réponse : {}", "Your answer: {}";
         answer_not: "Votre réponse n’est pas partie. Réessayez.", "Your answer did not leave. Try again.";
         answer_there: "Répondre sur sa page", "Answer on its page";
+        limit: "Limite d’usage atteinte", "Usage limit reached";
+        limit_of: "Limite {} atteinte, les autres modèles tournent encore", "{} limit reached, other models still run";
+        no_model: "Votre abonnement n’a pas ce modèle.", "Your subscription does not have this model.";
+        too_long: "Cette conversation est devenue trop longue. Ouvrez-en une nouvelle.", "This conversation has become too long. Open a new one.";
+        history_lost: "Son historique n’est plus sur cet ordinateur. Ouvrez une nouvelle conversation.", "Its history is no longer on this computer. Open a new conversation.";
+        history_back: "Son historique n’est plus sur cet ordinateur. « Continuer » le retrouve.", "Its history is no longer on this computer. « Continue » finds it again.";
+        pc_unlinked: "Cet ordinateur n’est plus connecté à Galaius. Allez devant et reconnectez-le.", "This computer is no longer connected to Galaius. Go to it and connect it again.";
+        needs_git: "Codex ne travaille que dans un dossier suivi par Git. Choisissez un autre dossier.", "Codex only works in a folder tracked by Git. Choose another folder.";
+        pc_away: "Galaius n’arrive pas à joindre cet ordinateur en ce moment.", "Galaius cannot reach this computer right now.";
+        pc_alone: "Cet ordinateur n’a pas pu joindre Galaius.", "This computer could not reach Galaius.";
+        not_delivered: "L’agent n’a pas reçu votre message. Renvoyez-le.", "The agent did not get your message. Send it again.";
+        no_answer: "L’IA n’a pas répondu.", "The AI did not answer.";
+        cut_before: "L’agent s’est arrêté avant de répondre.", "The agent stopped before answering.";
+        not_resumed: "La conversation n’a pas repris.", "The conversation did not go on.";
+        failed: "L’agent s’est arrêté sur une erreur.", "The agent stopped on an error.";
+        why: "Voir pourquoi", "See why";
+        goes_on: "Continuer", "Continue";
+        goes_asked: "La reprise est demandée…", "Asked to go on…";
+        goes_not: "La reprise n’est pas partie. Réessayez.", "It was not asked to go on. Try again.";
+        new_lines: "Nouvelles lignes", "New lines";
+        copy_code: "Copier ce texte", "Copy this text";
+        copied: "Copié", "Copied";
+        given: "Ce qui a été demandé", "What was asked";
+        returned: "Ce qui a été répondu", "What came back";
+        step_comes: "Le détail arrive…", "The detail is on its way…";
+        step_failed: "Le détail n’est pas arrivé. Réessayer", "The detail did not arrive. Try again";
+        step_none: "Le détail de cette étape n’est plus gardé.", "The detail of this step is no longer kept.";
+        step_away: "Le détail est sur un ordinateur éteint.", "The detail is on a computer that is off.";
+        step_nothing: "Rien n’a été répondu.", "Nothing came back.";
+        stop_one: "Arrêter cette conversation et son agent ?", "Stop this conversation and its agent?";
+        stop_many: "Arrêter cette conversation et ses {} agents ?", "Stop this conversation and its {} agents?";
+        stop_yes: "Oui, tout arrêter", "Yes, stop all";
+        stop_no: "Non", "No";
+        stop_left: "Tout n’est pas arrêté : un ordinateur ne répond pas, ou un agent tourne dans votre éditeur.", "Not everything stopped: a computer does not answer, or an agent runs in your editor.";
     }
 }

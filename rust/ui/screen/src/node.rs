@@ -13,21 +13,29 @@ pub enum Press {
     /// The agents of the conversation; what is seldom asked.
     Agents,
     More,
-    /// A picture, large, by where it stands (`Over::Picture`).
+    /// A picture, large, by where it stands (`Over::Picture`); a line of the work, whole (`Over::Line`).
     See(String),
+    Line(String),
     /// What stands over the conversation leaves.
     Shut,
     /// The words of an answer to the clipboard, by its row's key.
     Copy(String),
+    /// A stretch of code or a quote in the words of a row, by its place among them (from 0) then the row's key.
+    Code(String),
     /// The older page, or the agents, asked again after their read failed.
     Older,
     Reread,
     /// A message that did not leave, by its key.
     Again(String),
+    /// A message his agent did not read yet, taken back, by its key.
+    Retract(String),
     /// The last line; the message of his above what he reads; the agent at work told to stop; his voice, written in the box.
     Last,
     Before,
     Stop,
+    /// Told to stop, it and every agent it called; a conversation that stopped, asked to go on.
+    StopAll,
+    GoOn,
     Speak,
     /// Files to join to his message; one of them taken off, by its key.
     Attach,
@@ -45,12 +53,17 @@ impl Press {
             Self::Answer(id, key) => return format!("answer {id} {key}"),
             Self::Work(key) => ("work", key.as_str()),
             Self::See(at) => ("see", at.as_str()),
+            Self::Line(at) => ("line", at.as_str()),
             Self::Copy(key) => ("copy", key.as_str()),
+            Self::Code(key) => ("code", key.as_str()),
             Self::Again(key) => ("again", key.as_str()),
             Self::Detach(key) => ("detach", key.as_str()),
+            Self::Retract(key) => ("retract", key.as_str()),
             Self::Last => ("last", ""),
             Self::Before => ("before", ""),
             Self::Stop => ("stop", ""),
+            Self::StopAll => ("stopall", ""),
+            Self::GoOn => ("goon", ""),
             Self::Speak => ("speak", ""),
             Self::Agents => ("agents", ""),
             Self::More => ("more", ""),
@@ -69,12 +82,17 @@ impl Press {
         Some(match word {
             "work" => Self::Work(key.into()),
             "see" => Self::See(key.into()),
+            "line" => Self::Line(key.into()),
             "copy" => Self::Copy(key.into()),
+            "code" => Self::Code(key.into()),
             "again" => Self::Again(key.into()),
             "detach" => Self::Detach(key.into()),
+            "retract" => Self::Retract(key.into()),
             "last" => Self::Last,
             "before" => Self::Before,
             "stop" => Self::Stop,
+            "stopall" => Self::StopAll,
+            "goon" => Self::GoOn,
             "speak" => Self::Speak,
             "agents" => Self::Agents,
             "more" => Self::More,
