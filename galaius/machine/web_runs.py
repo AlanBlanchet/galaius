@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 from galaius.agents import registry as reg
 from galaius.host.atomic_file import replace_held_open
 from galaius.host.file_lock import exclusive
+from galaius.host.file_stamp import StampedReads
 from galaius.host.processes import end_process_tree
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,8 @@ class SharedRead(Generic[T]):
         return await asyncio.get_running_loop().run_in_executor(self._thread, self._read)
 
 
+#: The runs files last read (`WebRuns.read`), each while it stands: a page following a conversation asks it several times a second.
+_READ: "StampedReads[tuple[WebRun, ...]]" = StampedReads(most=16)
 #: The runs poll's read per runs file (`WebRuns.snapshot`): a `WebRuns` is made anew at every use, its file is what it reads.
 _SNAPSHOTS: dict[Path, "SharedRead[tuple[tuple[WebRun, ...], dict[str, list[reg.AgentRun]]]]"] = {}
 
@@ -258,10 +261,9 @@ class WebRuns(BaseModel):
 
     def read(self) -> tuple[WebRun, ...]:
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            return _READ.get(self.path, (self.path,), lambda: tuple(WebRun.model_validate(item) for item in json.loads(self.path.read_text(encoding="utf-8"))))
         except FileNotFoundError:
             return ()
-        return tuple(WebRun.model_validate(item) for item in raw)
 
     def started_by(self, request_id: UUID) -> WebRun | None:
         """The run start request `request_id` launched here, if any."""
