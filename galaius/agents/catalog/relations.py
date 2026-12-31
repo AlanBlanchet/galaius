@@ -818,10 +818,33 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None =
         lines.append(gone)
     if (language := AppLanguage.default().held()) is not None:
         lines.append(f"App language: {NAMES[language]}.")
+    if not mid_turn and (unsaid := hands_over(run)):
+        lines.append(unsaid)
     goes_to = report_to(run, placed)
     lines.append(f"When this turn ends your final message goes to {goes_to} by itself: never send it, never ack a report." if goes_to
                  else "Every ask of you is answered: when this turn ends your final message goes to nobody; never ack a report.")
     return "\n".join(lines)
+
+
+#: What the list of the last turn of a run says when its next one holds `result_write`: both go to every role with a list
+#: (`tool_gateway.REPORT_TOOLS`), and a run taken up again after an update was last served without the newer one.
+REPORTS = "mcp__galaius__report_write"
+
+
+def hands_over(run: reg.AgentRun) -> str:
+    """The line telling `run` to hand its person what came of its work, when it holds that tool and the text its role runs on never names it; "" else.
+    A run taken up again keeps the text it began with, older than the tool: 22 of the 29 runs that ended in four hours held it and never
+    called it, and their pages showed the person a report written for another agent (2026-12-31). Nothing is checked at its end."""
+    if run.community is not None or not run.agent or not run.definition_path or REPORTS not in (run.served_tools or ()):
+        return ""
+    if run.agent in Config().agent_turn_reviews.coordinators:   # its person reads its messages themselves
+        return ""
+    try:
+        said = "result_write" in Path(run.definition_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return "" if said else ("Your person reads what you made on your page: once the work asked of you is over, call result_write just before your final message "
+                            "(2 or 3 plain sentences in the app language: what was wanted, what came out, what is missing; then the files you made for them).")
 
 
 def no_longer(run: reg.AgentRun) -> str:
