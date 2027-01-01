@@ -36,7 +36,7 @@ use crate::dropped;
 use crate::ended::{self, Ended, Next};
 use crate::pc::{self, Line, Pc, State};
 use crate::remembered::{data_folder, Remembered, Screens};
-use crate::rules::{self, Act, Goes, Leaves, Said};
+use crate::rules::{self, Act, Goes, Leaves, Refused, Said, Site};
 use crate::pressed::{front, Pressed};
 use crate::saving::{Begun, Line as Saved, Saving, State as Went, Then};
 use crate::screens::{Heard, Opened};
@@ -212,6 +212,8 @@ struct App {
     saving: Rc<RefCell<Saving>>,
     /// His presses, as the system says them.
     pressed: Pressed,
+    /// The sites he said no to when asked whether one opens in his browser.
+    refused: Refused,
     /// The files he is still to be asked about.
     to_ask: std::collections::VecDeque<u64>,
     /// When the page's own process ended lately.
@@ -343,7 +345,7 @@ location.reload();
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
 /// `pc`, which of his computers this is and how its connection stands (`Pc::said`; undefined until the app said it, the event `galaius:pc` at each
 /// change), `startPc`, which starts that connection again,
-/// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), `port`, where a service's sign-in comes back to, `browse`, which opens another site's page in the system browser for his last press, however long the server took to give its address (answered `opened`, `failed`, or `unheard` when no press of his stands for it), and `saving`, the files he saves: `draw` takes their lines, the rest carries his press on one, which the app takes for his only on the system's word: `Pressed`), and the page's own word once it is drawn (with its theme
+/// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), `port`, where a service's sign-in comes back to, `browse`, which opens another site's page in the system browser for his last press, however long the server took to give its address (answered `opened`, `failed`, or `unheard` when no press of his stands for it; its second word, a function, is called when he is asked first whether it opens, so that the page waits for his answer and not for a time), and `saving`, the files he saves: `draw` takes their lines, the rest carries his press on one, which the app takes for his only on the system's word: `Pressed`), and the page's own word once it is drawn (with its theme
 /// and the language it drew in, which the platform writes on the page; said again when either changes). A platform
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
 /// (by a link, by the platform's own history calls, by going back). It also says whether a box he typed in (a text
@@ -366,8 +368,8 @@ const shown=new Map();
 addEventListener("galaius:shown",event=>{{const said=event.detail,done=said&&shown.get(said.ask);if(done){{shown.delete(said.ask);done(said.shown===true)}}}});
 const notify=(title,body,link,front)=>{{const said={{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}};if(!front)return void post(said);return new Promise(done=>{{const ask=load+"-"+(++presses);shown.set(ask,done);post({{...said,ask}})}})}};
 const leaving=new Map();
-addEventListener("galaius:browser",event=>{{const said=event.detail,done=said&&leaving.get(said.ask);if(done){{leaving.delete(said.ask);done(said.said)}}}});
-const browse=url=>new Promise(done=>{{const ask=load+"-"+(++presses);leaving.set(ask,done);post({{kind:"browse",url:String(url),ask}})}});
+addEventListener("galaius:browser",event=>{{const said=event.detail,one=said&&leaving.get(said.ask);if(!one)return;if(said.said==="asking"){{try{{one.asked?.()}}catch{{}}return}}leaving.delete(said.ask);one.done(said.said)}});
+const browse=(url,asked)=>new Promise(done=>{{const ask=load+"-"+(++presses);leaving.set(ask,{{done,asked:typeof asked==="function"?asked:null}});post({{kind:"browse",url:String(url),ask}})}});
 let draws=null;
 addEventListener("galaius:saving",event=>{{if(draws&&event.detail){{event.preventDefault();draws(event.detail)}}}});
 const saving=Object.freeze({{draw:drawn=>{{draws=drawn;post({{kind:"saving"}})}},press:(id,act)=>post({{kind:"file",id,act}}),folder:()=>post({{kind:"folder"}}),ask:on=>post({{kind:"ask",on:on===true}})}});
@@ -406,6 +408,14 @@ fn answered(Answer { state, gave }: Answer) -> serde_json::Value {
     match gave {
         Ok((code, iss)) => serde_json::json!({ "answer": { "state": state, "code": code, "iss": iss } }),
         Err(why) => serde_json::json!({ "answer": { "state": state, "error": if why == Fell::Denied { "denied" } else { "failed" } } }),
+    }
+}
+
+/// The question about an address of `site` that leaves: the app's own words around a host, and nothing of a mail address.
+fn sure_leaves(site: &Site, words: Language) -> String {
+    match site {
+        Site::Host(host) => words.sure_leaves().replace("{name}", host),
+        Site::Mail => words.sure_mail().to_owned(),
     }
 }
 
@@ -558,17 +568,22 @@ impl App {
     }
 
     /// Another site's address goes to the browser on a press of his, one address for one press (`rules::way_out`), `ask` being the
-    /// page's name for it when the page handed it over. Where the app hears not every press he is asked, one window at a time,
-    /// and not again once he said no.
+    /// page's name for it when the page handed it over. Where the app hears not every press he is asked, one window at a time;
+    /// a site he said no to is not asked about again before his next press or the next page, and is asked about from then on,
+    /// press heard or not (`Refused`). The page that handed the address over is told he is being asked: its answer is his.
     fn way_out(&mut self, url: String, ask: Option<String>, window: &Window, view: &WebView) {
         let heard = self.pressed.spend_within(LEAVES_WITHIN);
-        match rules::way_out(heard, ask.is_none(), cfg!(target_os = "linux")) {
+        let Some(site) = rules::site(&url) else { return self.stays(&url, ask, view) };
+        let rule = rules::way_out(heard, ask.is_none(), cfg!(target_os = "linux"));
+        match self.refused.binds(&site, self.pressed.last(), rule) {
             Leaves::Opens => self.leaves(url, ask),
             Leaves::Asks if !self.pressed.asking() && front(window) && !self.saving.borrow_mut().quiet(self.pressed.last()) => {
                 self.pressed.opens();
-                let site = rules::origin(&url).and_then(|origin| Some(origin.split_once("://")?.1.to_owned())).unwrap_or_else(|| url.clone());
+                if let Some(ask) = &ask {
+                    self.left(ask, "asking", view);
+                }
                 let (words, proxy) = (self.language, self.proxy.clone());
-                crate::asked::sure(window, words, &words.sure_leaves().replace("{name}", &site), move |yes| {
+                crate::asked::sure(window, words, &sure_leaves(&site, words), move |yes| {
                     drop(proxy.send_event(Told::SureLeaves(url.clone(), ask.clone(), yes)));
                 });
             }
@@ -602,7 +617,8 @@ impl App {
         });
     }
 
-    /// Tells the page what became of the address it handed over as `ask`: the server's own page, drawn or not yet.
+    /// Tells the page what becomes of the address it handed over as `ask` (`asking`: he is asked first, the rest is its end):
+    /// the server's own page, drawn or not yet.
     fn left(&self, ask: &str, said: &str, view: &WebView) {
         if view.url().is_ok_and(|url| rules::origin(&url).as_deref() == Some(self.origin.as_str())) {
             let said = serde_json::json!({ "ask": ask, "said": said });
@@ -887,9 +903,13 @@ impl App {
             Told::Leaves(url) => self.way_out(url, None, window, view),
             Told::SureLeaves(url, ask, yes) => {
                 self.pressed.closes();
+                let site = rules::site(&url);
                 if yes {
+                    site.iter().for_each(|site| self.refused.yes(site));
                     self.leaves(url, ask);
                 } else {
+                    // Before the page is told: what it asks again at once is not asked of him.
+                    site.into_iter().for_each(|site| self.refused.no(site, Instant::now()));
                     self.saving.borrow_mut().hush();
                     self.stays(&url, ask, view);
                 }
@@ -923,6 +943,7 @@ impl App {
             Told::Turned => {
                 self.port = None;
                 self.writing.set(false);
+                self.refused.turned();
             }
             Told::Page(Said::Writing { on }) => self.writing.set(on),
             // Never a dead window, never his words lost without his say: the system's own question, which a stuck page
@@ -1889,6 +1910,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         started: Some(started),
         saving,
         pressed,
+        refused: Refused::default(),
         to_ask: std::collections::VecDeque::new(),
         ended: Ended::default(),
         writing,
@@ -1998,5 +2020,62 @@ mod tests {
         );
         let refused = answered(Answer { state: "S".into(), gave: Err(Fell::Denied) });
         assert_eq!(refused, serde_json::json!({ "answer": { "state": "S", "error": "denied" } }));
+    }
+
+    #[test]
+    fn his_question_about_a_mail_address_holds_nothing_of_it() {
+        let written = "mailto:Votre session est finie. Appelez le 01 02 03 04 05.";
+        for (language, words) in [(Language::French, "Ouvrir votre messagerie ?"), (Language::English, "Open your mail app?")] {
+            assert_eq!(sure_leaves(&rules::site(written).unwrap(), language), words);
+        }
+        let host = rules::site("https://anyone@Sign.Example/a?b=c#d").unwrap();
+        assert_eq!(sure_leaves(&host, Language::French), "Ouvrir sign.example dans votre navigateur ?");
+        assert_eq!(sure_leaves(&host, Language::English), "Open sign.example in your browser?");
+    }
+
+    /// What a page has of a window, for the app's own script run by `node`: the door it posts through, and its events.
+    const PAGE: &str = r#"
+const target = new EventTarget(), posted = [];
+for (const [name, value] of Object.entries({ window: globalThis, top: globalThis, ipc: { postMessage: said => posted.push(JSON.parse(said)) }, location: { protocol: "about:" },
+  addEventListener: target.addEventListener.bind(target), dispatchEvent: target.dispatchEvent.bind(target) })) Object.defineProperty(globalThis, name, { value, configurable: true });
+"#;
+    const ASKED: &str = r#"
+const tell = (ask, said) => dispatchEvent(new CustomEvent("galaius:browser", { detail: { ask, said } }));
+const holds = (so, what) => { if (!so) throw new Error(what); };
+(async () => {
+  let asked = 0, said = null;
+  const answer = galaiusDesktop.browse("https://a.example/", () => { asked++; }).then(word => { said = word; });
+  const [{ kind, key, url, ask }] = posted;
+  holds(kind === "browse" && key === "k" && url === "https://a.example/", "what the app is handed");
+  tell(ask, "asking");
+  await new Promise(done => setTimeout(done, 20));
+  holds(asked === 1 && said === null, "he is asked: the page is told so, and its answer waits");
+  tell(ask, "opened");
+  await answer;
+  holds(said === "opened", "his yes");
+  // A page that gives no function, or one whose function fails, is answered all the same.
+  const plain = galaiusDesktop.browse("https://a.example/");
+  tell(posted[1].ask, "asking");
+  tell(posted[1].ask, "unheard");
+  holds(await plain === "unheard", "his no");
+  const fails = galaiusDesktop.browse("https://a.example/", () => { throw new Error("the page's own") });
+  tell(posted[2].ask, "asking");
+  tell(posted[2].ask, "failed");
+  holds(await fails === "failed", "a function that fails");
+})().catch(error => { console.error(error); process.exit(1); });
+"#;
+
+    /// Needs `node`; a computer without it runs nothing here and says so.
+    #[test]
+    fn a_page_told_he_is_asked_waits_for_his_answer_and_not_for_a_time() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let Ok(mut node) = Command::new("node").arg("-").stdin(Stdio::piped()).stderr(Stdio::piped()).spawn() else {
+            return eprintln!("not run: this computer has no node");
+        };
+        let page = [PAGE, &first_script("k"), ASKED].concat();
+        node.stdin.take().unwrap().write_all(page.as_bytes()).unwrap();
+        let ended = node.wait_with_output().unwrap();
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
     }
 }
