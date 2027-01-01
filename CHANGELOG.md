@@ -6,6 +6,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- What was under way when your computer stopped goes on when it starts, however long it was off or asleep: the agents at work, the reports
+  owed to the agent that asked for them, the messages waiting to be read. A day was counted on the clock, so after a night and a day off nothing
+  came back by itself. That day, and a waiting message's two hours, now count only the time your computer is on. What you stopped stays stopped,
+  and work left long before the stop is not woken.
 - What an agent concludes from its own agents' reports reaches whoever asked it within half an hour (`GALAIUS_AGENT_REPORT_HOLD_MINUTES`), though
   others of them still work; it waited for the last of them, a day and more for a busy director. A report read while its agents still worked no longer
   ends the matter: what comes after is handed too, without the words already given.
