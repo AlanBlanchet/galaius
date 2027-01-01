@@ -63,7 +63,7 @@ def sent(monkeypatch) -> list[dict]:
     def deliver(run_id, message, *, sender, message_id, only_if_idle, turn, across_conversations, keep_unstarted):
         assert only_if_idle and across_conversations and keep_unstarted and turn.refusal(message, None) is None
         calls.append({"run_id": run_id, "message": message, "message_id": message_id, "sender": sender})
-        reg.record_message_event(from_run=sender, to_run=run_id, text=message, **turn.event_fields())  # as `queue_message`
+        reg.record_message_event(from_run=sender, to_run=run_id, text=message, event_id=message_id, **turn.event_fields())  # as `queue_message`
         return handback.messaging.Delivery(state="queued", text="Queued.", run_id=run_id, queue_id="q")
 
     monkeypatch.setattr(handback.messaging, "deliver_message", deliver)

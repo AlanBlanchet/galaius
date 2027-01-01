@@ -193,9 +193,9 @@ def read_for_resume(run: "reg.AgentRun", *, refused: bool = False) -> None:
     its vendor just said so), the logins it could walk to that were never read here are read once. Never raises."""
     try:
         rule = SwitchPolicy.current(online=False)
-        shut = refused or quota.shut(run.provider, run.model, subscription=run.subscription_id) is not None \
-            or run.origin == "pc" and rule.reached(Subscription.readings(run.provider, run.subscription_id)) is not None
-        if shut:
-            read_now(_walked_from(run, programs=True), dict(Caller.environ()), rule)
+        shut = refused or quota.shut(run.provider, run.model, subscription=run.subscription_id) is not None
+        if shut or rule.reached(Subscription.readings(run.provider, run.subscription_id)) is not None:
+            # A conversation of his at a share goes to another login of its program alone (`walk.of_run`): no other program is asked.
+            read_now(_walked_from(run, programs=shut or run.origin == "pc"), dict(Caller.environ()), rule)
     except Exception as error:   # noqa: BLE001 — see `read_unread`
         log.warning("run %s: the usage of the logins it could move to was not read: %s", run.run_id[:8], error)

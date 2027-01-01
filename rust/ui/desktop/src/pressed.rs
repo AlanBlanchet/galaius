@@ -86,7 +86,12 @@ impl Pressed {
 
     /// Spends his last press, when it is of a moment ago and nothing was done with it yet.
     pub fn spend(&self) -> bool {
-        !self.asking() && self.0.unspent.take().is_some_and(|at| at.elapsed() < STANDS)
+        self.spend_within(STANDS)
+    }
+
+    /// The same for a press the server answers first: `within`, how long its answer may take.
+    pub fn spend_within(&self, within: Duration) -> bool {
+        !self.asking() && self.0.unspent.take().is_some_and(|at| at.elapsed() < within)
     }
 
     /// When he last pressed, spent or not.

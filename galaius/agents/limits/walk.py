@@ -132,8 +132,8 @@ def login_lost(provider: str, login: UUID | None) -> bool:
 def switch_shut(provider: str, login: UUID | None, rule: SwitchPolicy, *, current: bool, kept: bool = False, leaving: bool = False) -> ShutEntry | None:
     """What his switch rule says of a turn on `login`, or None when it may take it. A login walked to (`current` False) is
     spent only while his switch is on (or the run's own is signed out, `leaving`), its usage has been read, and it reads under
-    every share of his: never one this PC cannot tell the usage of. The run's own is left at a share too, unless `kept` (a
-    person asked for it, or his server steers it) or his switch is off."""
+    every share of his: never one this PC cannot tell the usage of. The run's own is left at a share too, unless `kept` (it
+    still answers and nothing else may take the turn) or his switch is off."""
     if (current and (kept or not rule.auto)) or (program := PROVIDERS.get(provider)) is None or not program.auth_home_env:
         return None   # its own login left to it, or a program no login runs: there is no login's usage to judge
     usage = Subscription.readings(provider, login)
@@ -237,16 +237,26 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
 
     served = functools.cache(lambda provider, login: served_by(provider, login, environment))
 
-    def gate(unit: Unit) -> ShutEntry | None:
+    def gate(unit: Unit, *, kept: bool = run.origin != "pc") -> ShutEntry | None:
         current = (unit.provider, unit.login) == (run.provider, run.subscription_id)
         weights = policy.weights_for(run.agent) if policy is not None and run.agent else ""
         if unlisted(unit.provider, unit.model, served(unit.provider, unit.login), environment, weights):   # a start passes it over (`run_agent`), so no turn moves to it
             return ShutEntry(provider=unit.provider, login="" if unit.login is None else str(unit.login), reason="limit", model=unit.model)
-        return switch_shut(unit.provider, unit.login, rule, current=current, kept=run.origin != "pc", leaving=lost)
+        return switch_shut(unit.provider, unit.login, rule, current=current, kept=kept, leaving=lost)
+
+    def taken(units: Sequence[Unit]) -> Step | None:
+        """The walk of `units`. A conversation of his (whoever opened this turn: him, a report, another agent) stays on its login where
+        nothing else may take it, a share of his being no refusal, but leaves it there for the same model on another login of his
+        under his shares (owner 2026-12-31 « We are at 97% usage. Why isn't it switching on the other account ? »). One his editor
+        holds the session of stays on that editor's login."""
+        step = walk(units, now=now, gate=gate)
+        if run.origin == "pc" or run.in_place or step is None or (step.unit.provider, step.unit.login) != (run.provider, run.subscription_id):
+            return step
+        left = walk([unit for unit in units if unit[:2] == step.unit[:2]], now=now, gate=functools.partial(gate, kept=False))
+        return left if left is not None and left.open else step
 
     if not criterion or policy is None:
-        return walk((Unit(run.provider, run.model or "", login) for login in (logins_of(run, run.provider) if across else [run.subscription_id])),
-                    now=now, gate=gate)
+        return taken([Unit(run.provider, run.model or "", login) for login in (logins_of(run, run.provider) if across else [run.subscription_id])])
     names = _programs(run, policy, across=across)
     off = run.provider not in names
     providers = [own if name == run.provider and own is not None else PROVIDERS[name] for name in names]
@@ -295,7 +305,7 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
     # another program ranked above the model it ran on).
     table = tuple(sorted(table, key=lambda row: row.provider != run.provider))
     logins = {name: logins_of(run, name) if across else [run.subscription_id] for name in names}
-    step = walk(units_of(table, logins), now=now, gate=gate)
+    step = taken(units_of(table, logins))
     return step._replace(off=True) if step is not None and off else step
 
 
@@ -333,25 +343,31 @@ def elsewhere(run: "reg.AgentRun") -> Step | None:
 
 
 #: Why a turn left the login it was on for another of his (`left_why`), the way its conversation's line says it.
-LeftWhy = Literal["login_lost", "limit", "overloaded", "program_off", "not_served"]
+LeftWhy = Literal["login_lost", "limit", "share", "overloaded", "program_off", "not_served"]
 #: Each reason as the conversation's line words it (French, as `run_folder.FolderRestored`: the reader's language).
 LEFT_WORDS: dict[str, str] = {"login_lost": "connexion expirée", "limit": "limite d’usage atteinte", "overloaded": "service surchargé",
                               "program_off": "programme désactivé", "not_served": "modèle non proposé à ce compte"}
 #: How that line opens and joins its two sides; the page reads it whole (`HANDOVER_SENDER`).
 HANDOVER_SHAPE = "{source} refusé : {why} — suite sur {target}"
+#: The same line for a login that still answers, left at a share of his (`SwitchPolicy`), and each window as it says it.
+SHARE_SHAPE = "{source} à {used:.0f}\u00a0% {window}, votre seuil est de {share}\u00a0% — suite sur {target}"
+SHARE_WINDOWS: dict[str, str] = {"five_hour": "des 5\u00a0heures", "weekly": "de la semaine", "monthly": "du mois"}
 
 
 def left_why(run: "reg.AgentRun", step: Step) -> LeftWhy | None:
     """Why `step` takes `run`'s next turn to another login or program than the one it is on: that login shut (signed out, a usage
-    window or pool, its API overloaded) or its program switched off. None when it stays on its login, or moves for no refusal of it
-    (his switch share on a login still answering reads `limit` too: his stop is a limit)."""
+    window or pool, its API overloaded), at a share of his while it still answers (`share`), or its program switched off. None when it
+    stays on its login, or moves for no refusal of it."""
     if step.how(run) not in ("login", "successor"):
         return None
     if step.off:
         return "program_off"
-    own = next((one.shut for one in step.passed if (one.unit.provider, one.unit.login) == (run.provider, run.subscription_id)), None)
-    if own is None:
+    passed = next((one for one in step.passed if (one.unit.provider, one.unit.login) == (run.provider, run.subscription_id)), None)
+    if passed is None:
         return None
+    own = passed.shut
+    if own.reason == "limit" and own.model is None and quota.shut(run.provider, passed.unit.model, subscription=run.subscription_id) is None:
+        return "share"   # nothing its vendor said holds it: his switch rule does (`switch_shut`)
     if own.model is not None and quota.shut(run.provider, own.model, subscription=run.subscription_id, usage_only=True) is None:
         return "not_served"   # no usage holds it: the vendor refused it to this account, or its program does not list it
     return {"login_lost": "login_lost", "overload": "overloaded"}.get(own.reason, "limit")
@@ -385,5 +401,11 @@ def login_label(provider: str, login: UUID | None) -> str:
 
 def handover_line(run: "reg.AgentRun", why: LeftWhy, provider: str, login: UUID | None) -> str:
     """The one line its conversation shows when its turn goes on elsewhere: « Claude (a@x) refusé : connexion expirée — suite sur
-    Claude (b@x) »."""
+    Claude (b@x) », or, at a share of his, « Claude (a@x) à 96 % de la semaine, votre seuil est de 95 % — suite sur Claude (b@x) »."""
+    if why == "share":
+        rule = SwitchPolicy.current(online=False)
+        if (reached := rule.reached(Subscription.readings(run.provider, run.subscription_id))) is not None:
+            return SHARE_SHAPE.format(source=login_label(run.provider, run.subscription_id), used=reached.used_percent, window=SHARE_WINDOWS[reached.window],
+                                      share=rule.share(reached.window), target=login_label(provider, login))
+        why = "limit"   # read again since, under his share now
     return HANDOVER_SHAPE.format(source=login_label(run.provider, run.subscription_id), why=LEFT_WORDS[why], target=login_label(provider, login))

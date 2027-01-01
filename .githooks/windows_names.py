@@ -45,7 +45,7 @@ REACHED = {
     ("host/processes.py", "os.getuid"): "systemd's own answers: no `systemctl`, no unit there",
     ("isolation/fence.py", "os.getuid os.getgid os.O_PATH os.O_CLOEXEC socket.AF_UNIX"): "the fence, Linux alone",
     ("machine/peer/broker.py", "os.getuid"): "`available` on Linux and macOS alone",
-    ("machine/programs.py", "os.openpty"): "KNOWN GAP: a sign-in drawn on a terminal has none on Windows yet",
+    ("machine/programs.py", "os.openpty"): "POSIX only: `AgentPrograms.install` refuses a sign-in drawn on a terminal where the system has none (`TERMINALS`)",
     ("machine/service.py", "os.getuid"): "macOS' launchd service",
     ("mcp/found.py", "os.getuid"): "per line of /proc/net/tcp",
     ("mcp/registry.py", "os.sysconf"): "after /proc/<pid>/stat is read",

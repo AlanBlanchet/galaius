@@ -405,7 +405,7 @@ class AgentRun(OlderTokens, ContextGauge):
 
     run_id: str
     kind: RunKind = "process"
-    #: None: not recorded (an older galaius, a session found here): it leaves a login only when its vendor refuses it.
+    #: None: not recorded (an older galaius, a session found here): it leaves a login as one of the web does (`walk.of_run`).
     origin: RunOrigin | None = None
     #: The words of its task the person wrote himself: as the web's signed start said (`AgentStartSpec.origin`: all of a
     #: `typed` one, the `own_words` of a `carried` one), or all of one he asked at his own terminal (`messaging.Asker`); "" for
@@ -681,6 +681,12 @@ class AgentRun(OlderTokens, ContextGauge):
 
         if walk.open_for(self) is None and not usage_asks.unread_for_resume(self):   # a unit that can run takes the turn: this one's notes are true
             quota.forget_login(self.provider, subscription=self.subscription_id, keep_pools=True)
+
+    @property
+    def in_place(self) -> bool:
+        """Whether it continues his editor's own session (its provider session IS that conversation), never a copy of it nor a run
+        that took one on under a session of its own."""
+        return self.continues_session is not None and self.provider_session_id == self.continues_session
 
     @property
     def subscription_id(self) -> UUID | None:
@@ -2453,7 +2459,8 @@ def carry(run: AgentRun, pinned: RunSubscription | None) -> AgentRun:
 
 def steered_by_server(run_id: str) -> AgentRun | None:
     """Run `run_id` placed on a login by his server (`AgentMoveRequest`: his pick, or its own switch): from now on the
-    server's, which reads his switch rule itself (a run this PC steered would otherwise leave his pick)."""
+    server's: at a share of his it leaves that login where another of his may take the turn, and goes on there otherwise, never
+    waiting as a run this PC started does (`walk.of_run`)."""
     return _update_fields(run_id, {"origin": "web"}, expected={"origin": "pc"})
 
 

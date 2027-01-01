@@ -6,8 +6,8 @@ says it is signed in. A subscription's sign-in (`subscription_id`) runs the same
 subscription's own folder (`Subscription`), never touching the default login: one job per program
 and login at a time; what each stands at is `AgentProviderState`.
 
-A held sign-in (`AgentProgramInstallRequest.held`) runs the program's held command instead (`AgentProgram.held`, POSIX
-only), under a terminal when it draws only on one, with the same address or device code; the credential it leaves (the
+A held sign-in (`AgentProgramInstallRequest.held`) runs the program's held command instead (`AgentProgram.held`), under a
+terminal when it draws only on one (refused where this system has none, `AgentPrograms.TERMINALS`), else on pipes, with the same address or device code; the credential it leaves (the
 token it prints, or its login file in the folder) is kept in the folder (`Subscription.hold`), taken sealed for the
 platform (`held_take`) and put on his other PCs (`held_put`), never logged nor answered otherwise."""
 
@@ -191,9 +191,9 @@ class AgentPrograms(BaseModel):
     signed_in_listeners: list[Callable[[], None]] = Field(default_factory=list)
     #: How downloads reach the network (a test's own transport; None: the system's).
     transport: httpx.BaseTransport | None = None
-    #: A held sign-in runs here: its command needs a terminal, POSIX only (`PcFeature.HELD_SIGN_IN`); a held login is put
-    #: and taken on every system (`held_put`, `held_take`).
-    HELD_SIGN_IN: ClassVar[bool] = os.name == "posix"
+    #: This system gives a program a terminal of its own (a pseudo-terminal): a held sign-in that draws on one
+    #: (`HeldLoginForm.terminal`) is refused where there is none; any other runs on pipes, on every system.
+    TERMINALS: ClassVar[bool] = os.name == "posix"
     install_seconds: ClassVar[float] = 600
     sign_in_seconds: ClassVar[float] = 15 * 60
     #: How long a program may check the code it was handed before its sign-in ends (it never answers on some codes).
@@ -252,12 +252,14 @@ class AgentPrograms(BaseModel):
 
     def install(self, name: AgentProvider, subscription_id: UUID | None = None, *, held: bool = False) -> AgentProviderState:
         """Starts `name`'s job (inside `subscription_id`'s folder, made now when new; `held`: its held command,
-        `AgentProgram.held`) unless one runs or it is ready (held: holding its credential); its state either way."""
+        `AgentProgram.held`; refused when it has none, or draws on a terminal where this system has none, `TERMINALS`) unless one runs
+        or it is ready (held: holding its credential); its state either way."""
         provider = PROVIDERS[name]
         subscription = Subscription.create(subscription_id, name) if subscription_id is not None else None
         key = self._key(provider, subscription)
-        refused = ("unsupported_system" if provider.installer() is None
-                   else "held_unsupported" if held and (subscription is None or provider.held is None or not self.HELD_SIGN_IN) else None)
+        form = provider.held
+        signs_in = subscription is not None and form is not None and form.command is not None and (self.TERMINALS or not form.terminal)
+        refused = "unsupported_system" if provider.installer() is None else "held_unsupported" if held and not signs_in else None
         if refused is not None:
             return self._base(provider, subscription).model_copy(update={"step": "failed", "failure": refused, "changed_at": datetime.now(UTC)})
         with self._lock:
