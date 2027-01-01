@@ -93,7 +93,7 @@ async def test_a_start_waits_only_when_every_login_is_held_and_names_each_with_i
         await starts()
     assert {hold.subscription for hold in paused.value.holds} == {None, spare.id}
     said = str(paused.value)
-    assert "ce PC" in said and f"abonnement {str(spare.id)[:8]}" in said and said.count("jusqu'à") == 2
+    assert "ce PC" in said and "un autre abonnement" in said and said.count("jusqu'à") == 2
 
 
 async def test_a_start_leaves_a_login_at_his_share_and_waits_rather_than_spend_it(starts) -> None:

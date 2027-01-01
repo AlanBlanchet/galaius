@@ -24,7 +24,7 @@ from uuid import UUID
 from galaius_core import ShutEntry, SubscriptionLimits
 
 from galaius.account.caller import Caller
-from galaius.agents.limits import quota
+from galaius.agents.limits import login_names, quota
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.providers import PROVIDERS
@@ -252,7 +252,12 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
         step = walk(units, now=now, gate=gate)
         if run.origin == "pc" or run.in_place or step is None or (step.unit.provider, step.unit.login) != (run.provider, run.subscription_id):
             return step
-        left = walk([unit for unit in units if unit[:2] == step.unit[:2]], now=now, gate=functools.partial(gate, kept=False))
+        # Only to a login his server knows as his on this PC: a folder it does not list (removed there, another account's) would be
+        # pinned on a subscription that server refuses every later message for (2027-01-01: conversations dead at their second
+        # resume). A server that never said which are his (`his` None) restricts nothing.
+        his = login_names.AccountNames.his()
+        left = walk([unit for unit in units if unit[:2] == step.unit[:2] and (unit.login in (None, run.subscription_id) or his is None or unit.login in his)],
+                    now=now, gate=functools.partial(gate, kept=False))
         return left if left is not None and left.open else step
 
     if not criterion or policy is None:
@@ -385,27 +390,31 @@ def fell_from(run: "reg.AgentRun", step: Step) -> "reg.FellBack | None":
     return None if first is None else reg.FellBack(model=first.unit.model, pool=first.shut.family or None, resets_at=first.shut.until)
 
 
-def login_label(provider: str, login: UUID | None) -> str:
-    """« Claude (alan@example.org) »: the program as every screen names it, and the account its login is signed in as (`Subscription`'s
-    last identity); « ce PC » for this PC's own login, the subscription's short id when its account was never named."""
+def login_label(provider: str, login: UUID | None, *, named: bool = True) -> str:
+    """« Claude (alan@example.org) »: the program as every screen names it, and the account its login is (`login_names.account`:
+    as his Accounts page names it). One nothing names: « ce PC » for this PC's own login (so is one with `named` False), « un autre
+    abonnement » for a subscription; never an id."""
     program = getattr(PROVIDERS.get(provider), "program", None)
     name = program.short if program is not None else provider.capitalize()
-    if login is None:
-        return f"{name} (ce PC)"
-    try:
-        account = Subscription.of(login).state().identity.account
-    except (OSError, ValueError):
-        account = ""
-    return f"{name} ({account or str(login)[:8]})"
+    account = login_names.account(provider, login) if named else ""
+    return f"{name} ({account or ('ce PC' if login is None else 'un autre abonnement')})"
+
+
+def _sides(run: "reg.AgentRun", provider: str, login: UUID | None) -> tuple[str, str]:
+    """The login `run` leaves and the one it goes on on, as its line names them. One account in this PC's own login and in a
+    subscription's folder reads the same on both sides: the own login is then said as this PC's."""
+    there, to = (run.provider, run.subscription_id), (provider, login)
+    source, target = login_label(*there), login_label(*to)
+    return (login_label(*there, named=there[1] is not None), login_label(*to, named=to[1] is not None)) if source == target else (source, target)
 
 
 def handover_line(run: "reg.AgentRun", why: LeftWhy, provider: str, login: UUID | None) -> str:
     """The one line its conversation shows when its turn goes on elsewhere: « Claude (a@x) refusé : connexion expirée — suite sur
     Claude (b@x) », or, at a share of his, « Claude (a@x) à 96 % de la semaine, votre seuil est de 95 % — suite sur Claude (b@x) »."""
+    source, target = _sides(run, provider, login)
     if why == "share":
         rule = SwitchPolicy.current(online=False)
         if (reached := rule.reached(Subscription.readings(run.provider, run.subscription_id))) is not None:
-            return SHARE_SHAPE.format(source=login_label(run.provider, run.subscription_id), used=reached.used_percent, window=SHARE_WINDOWS[reached.window],
-                                      share=rule.share(reached.window), target=login_label(provider, login))
+            return SHARE_SHAPE.format(source=source, used=reached.used_percent, window=SHARE_WINDOWS[reached.window], share=rule.share(reached.window), target=target)
         why = "limit"   # read again since, under his share now
-    return HANDOVER_SHAPE.format(source=login_label(run.provider, run.subscription_id), why=LEFT_WORDS[why], target=login_label(provider, login))
+    return HANDOVER_SHAPE.format(source=source, why=LEFT_WORDS[why], target=target)

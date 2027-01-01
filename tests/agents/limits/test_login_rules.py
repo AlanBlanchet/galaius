@@ -134,7 +134,7 @@ async def test_every_login_at_his_share_waits_named_until_a_window_reopens(start
     with pytest.raises(Paused) as paused:
         await starts()
     said = str(paused.value)
-    assert "ce PC" in said and f"abonnement {str(spare.id)[:8]}" in said
+    assert "ce PC" in said and "un autre abonnement" in said and str(spare.id)[:8] not in said
     assert all(hold.holding(None) for hold in paused.value.holds)
     read_usage(spare, 4)
     assert not all(hold.holding(None) for hold in paused.value.holds), "a lower reading ends the wait"
@@ -627,7 +627,7 @@ async def test_a_signed_out_own_login_waits_on_the_ones_his_rule_leaves_out(star
     monkeypatch.setattr(_Claude, "authenticated", authenticated)
     with pytest.raises(Paused) as paused:
         await starts()
-    assert held.id in {hold.subscription for hold in paused.value.holds} and f"abonnement {str(held.id)[:8]}" in str(paused.value)
+    assert held.id in {hold.subscription for hold in paused.value.holds} and "un autre abonnement" in str(paused.value)
 
 
 async def test_a_waiting_start_reads_an_unread_login_again_once_due(starts, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

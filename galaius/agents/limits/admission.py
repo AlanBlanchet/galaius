@@ -20,8 +20,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from galaius.account.caller import Caller
-from galaius.agents.limits import login_accounts, quota
+from galaius.agents.limits import login_accounts, login_names, quota
 from galaius.agents import registry as reg
 from galaius.agents.limits.ceiling import RUN_SCOPE_PREFIX, slice_cgroup
 from galaius.agents.limits.subscriptions import Subscription, SubscriptionState
@@ -142,34 +141,13 @@ class Hold(BaseModel):
     def _reopens(self) -> str:
         return _moment(datetime.fromtimestamp(self.until)) if self.until is not None else "sa réouverture"
 
-    @property
-    def login_name(self) -> str:
-        """The login it holds, as the line names it: this PC's own, or a subscription by its short id."""
-        return "ce PC" if self.subscription is None else f"abonnement {str(self.subscription)[:8]}"
-
     def _named(self, accounts: bool) -> str:
-        """`login_name`, then the e-mail its CLI last named for it when `accounts` (the line is his own: `_his`); a held login's
-        status names none: its subscription's own record then (the e-mail its sign-in named)."""
-        if not accounts:
-            return self.login_name
-        # The folder's own record first (every status check of it writes it): a launch's record of its login lags a new sign-in in
-        # that folder, and named the account it had just left (cold-pc venue 2026-12-08: « (ce PC : a@b) ; a@b n'est plus connecté »).
-        account = login_accounts.account_in(self._home()) if self._home() is not None else None
-        if account is None:
-            account = login_accounts.account_of(quota.known_login(self.provider or "", self.subscription))
-        if not account and self.subscription is not None and Subscription.signed_in(self.subscription) \
-                and (state := _state(Subscription.of(self.subscription))) is not None:
-            account = login_accounts.email_of(state.identity.account)
-        return f"{self.login_name} : {account}" if account else self.login_name
-
-    def _home(self) -> Path | None:
-        """The folder its login lives in: its subscription's, else this PC's own login's for its program; None unknown."""
-        if self.subscription is not None:
-            return Subscription.of(self.subscription).folder if Subscription.signed_in(self.subscription) else None
-        from galaius.agents.providers import PROVIDERS   # noqa: PLC0415 — the registry admission imports loads the programs first
-
-        program = PROVIDERS.get(self.provider or "")
-        return None if program is None else program.auth_home(Subscription.unpinned(dict(Caller.environ())))
+        """The login it holds, as the line names it: its account (`login_names.account`) when `accounts` (the line is his own:
+        `_his`), this PC's own login said as such before it; one nothing names is « un autre abonnement », never an id."""
+        account = login_names.account(self.provider or "", self.subscription) if accounts else ""
+        if self.subscription is None:
+            return f"ce PC : {account}" if account else "ce PC"
+        return account or ("un autre abonnement" if accounts else "un abonnement")
 
     @staticmethod
     def _his(holds: Sequence[Hold]) -> bool:
@@ -192,8 +170,8 @@ class Hold(BaseModel):
     @staticmethod
     def said(holds: Sequence[Hold], *, promise: bool = True) -> str:
         """The line of a turn waiting on `holds` (never empty): the usage limits, each login named with its reopening, the first
-        to reopen ahead (« en pause : limite d'usage claude jusqu'à 17:21 (ce PC), claude jusqu'à demain 09:00 (abonnement
-        7a8b9c0d), reprise sans clic »); with no usage limit among them, the first one's own line."""
+        to reopen ahead (« en pause : limite d'usage claude jusqu'à 17:21 (ce PC), claude jusqu'à demain 09:00
+        (alan@example.org), reprise sans clic »); with no usage limit among them, the first one's own line."""
         his = Hold._his(holds)
         limits = sorted((hold for hold in dict.fromkeys(holds) if hold.reason == "usage_limit" and hold.switch != "unread"),
                         key=lambda hold: hold.until or math.inf)
@@ -201,7 +179,7 @@ class Hold(BaseModel):
         if limits or other:
             other += [f"connexion {hold.provider} perdue ({hold._named(his)})" for hold in dict.fromkeys(holds) if hold.reason == "login_lost"]
         if not limits:
-            return holds[0].line(promise=promise, login=named if his and (named := holds[0]._named(his)) != holds[0].login_name else "") if not other else f"en pause : {', '.join(other)}" + (", reprise sans clic" if promise else "") + (Hold._gone(holds) if his else "")
+            return holds[0].line(promise=promise, login=holds[0]._named(his) if his and login_names.account(holds[0].provider or "", holds[0].subscription) else "") if not other else f"en pause : {', '.join(other)}" + (", reprise sans clic" if promise else "") + (Hold._gone(holds) if his else "")
         first, *rest = limits
         named = [f"jusqu'à {first._reopens()} ({first._named(his)})", *(f"{hold.provider} jusqu'à {hold._reopens()} ({hold._named(his)})" for hold in rest), *other]
         return f"en pause : limite d'usage {first.provider} {', '.join(named)}" + (", reprise sans clic" if promise else "") + (Hold._gone(holds) if his else "")
