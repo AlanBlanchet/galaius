@@ -104,9 +104,16 @@ fn exchange(server: &Server, code: &str, verifier: &str) -> Result<WindowSession
 /// How long the system's opener is waited for: one still there is the browser itself, started by this very opening.
 const HANDS_OVER: Duration = Duration::from_secs(8);
 
+/// `url` as Windows' opener takes it whole: it reads a comma as the end of a word. In a web address its code says the same; in a
+/// mail one a comma stands between two people, and stays.
+fn for_explorer(url: &str) -> String {
+    if url.starts_with("http") { url.replace(',', "%2C") } else { url.to_owned() }
+}
+
 /// The system's opener, started on `url`.
 fn opener(url: &str) -> std::io::Result<std::process::Child> {
     let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+    let url = if cfg!(windows) { for_explorer(url) } else { url.to_owned() };
     std::process::Command::new(program).arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
 }
 
@@ -142,6 +149,13 @@ fn ends(mut opener: std::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_opener_takes_a_web_address_whole() {
+        assert_eq!(for_explorer("https://a.example/o?scope=x,y&to=/select,/root"), "https://a.example/o?scope=x%2Cy&to=/select%2C/root");
+        assert_eq!(for_explorer("https://a.example/o?scope=x%2Cy"), "https://a.example/o?scope=x%2Cy");
+        assert_eq!(for_explorer("mailto:one@a.example,two@a.example"), "mailto:one@a.example,two@a.example");
+    }
 
     #[test]
     fn the_challenge_is_rfc_7636_s256() {

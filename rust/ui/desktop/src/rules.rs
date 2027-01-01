@@ -1,5 +1,8 @@
 //! What the app decides without a window: where an address goes, what a page may tell it, which version is newer.
 
+use std::collections::HashMap;
+use std::time::Instant;
+
 use serde::Deserialize;
 
 /// Where an address the web view was asked for goes.
@@ -236,6 +239,81 @@ pub fn asked(pressed: bool, gesture: bool, redirect: bool) -> bool {
     }
 }
 
+/// What becomes of another site's address the page leaves for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Leaves {
+    Opens,
+    /// The app heard no press, on a system where some are never heard (a finger, a screen reader): he is asked.
+    Asks,
+    /// Nothing he did stands for it; the page is told, and offers a link.
+    Unheard,
+}
+
+/// `heard`: the app heard a press nothing was done with yet; `link`: the web view itself was asked for the address (else the
+/// page handed it over); `says`: that web view says whether he pressed, and lets no address through without (Linux).
+pub fn way_out(heard: bool, link: bool, says: bool) -> Leaves {
+    match (heard || link && says, says) {
+        (true, _) => Leaves::Opens,
+        (false, true) => Leaves::Unheard,
+        (false, false) => Leaves::Asks,
+    }
+}
+
+/// What his question about an address that leaves names: another site by its host, or his mail program in the app's own
+/// words (a mail address is the page's own text, of any length, and reads as a sentence).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Site {
+    /// `host[:port]`, lower case.
+    Host(String),
+    Mail,
+}
+
+/// The longest name a host has.
+const HOST: usize = 253;
+
+/// What `url`, an address that leaves (`goes`: `Browser`), is to him; none for one no browser reaches.
+pub fn site(url: &str) -> Option<Site> {
+    if url.starts_with("mailto:") {
+        return Some(Site::Mail);
+    }
+    let host = origin(url)?.split_once("://")?.1.to_owned();
+    (at_https(&host).0.len() <= HOST).then_some(Site::Host(host))
+}
+
+/// The sites he said no to when asked (`Leaves::Asks`). A no is quiet: nothing more is asked of that site until his next
+/// press or the next page, however long that is. From then on it binds: an address of that site is asked about again,
+/// even with a press heard (a press elsewhere is none for it, and a page may ask again behind it), until he says yes.
+#[derive(Default)]
+pub struct Refused(HashMap<Site, Option<Instant>>);
+
+impl Refused {
+    /// He said no at `at`.
+    pub fn no(&mut self, site: Site, at: Instant) {
+        self.0.insert(site, Some(at));
+    }
+
+    /// He said yes: that site is as any other again.
+    pub fn yes(&mut self, site: &Site) {
+        self.0.remove(site);
+    }
+
+    /// Another page is drawn.
+    pub fn turned(&mut self) {
+        self.0.values_mut().for_each(|quiet| *quiet = None);
+    }
+
+    /// What becomes of an address of `site` that `rule` (`way_out`) decided of. `pressed`: when he last pressed.
+    pub fn binds(&mut self, site: &Site, pressed: Option<Instant>, rule: Leaves) -> Leaves {
+        let Some(quiet) = self.0.get_mut(site) else { return rule };
+        *quiet = quiet.filter(|no| pressed.is_none_or(|pressed| pressed < *no));
+        if quiet.is_some() {
+            Leaves::Unheard
+        } else {
+            Leaves::Asks
+        }
+    }
+}
+
 /// Whether `url` is the server's own installer of this app: never downloaded by the web view, whose page cannot prove
 /// it; the computer's Galaius program checks and sets it up instead.
 pub fn installer(server: &str, url: &str) -> bool {
@@ -310,6 +388,67 @@ mod tests {
     use super::*;
 
     const SERVER: &str = "https://galaius.example";
+
+    #[test]
+    fn an_address_leaves_on_a_press_the_app_heard_and_he_is_asked_where_some_are_not_heard() {
+        for link in [true, false] {
+            for says in [true, false] {
+                assert_eq!(way_out(true, link, says), Leaves::Opens);
+            }
+            // Windows, Mac: a link and an address the page hands over follow the one rule.
+            assert_eq!(way_out(false, link, false), Leaves::Asks);
+        }
+        assert_eq!(way_out(false, true, true), Leaves::Opens);
+        assert_eq!(way_out(false, false, true), Leaves::Unheard);
+    }
+
+    #[test]
+    fn a_no_is_quiet_until_his_next_press_or_the_next_page_and_binds_until_a_yes() {
+        use std::time::Duration;
+        let (evil, other) = (site("https://evil.example/a").unwrap(), site("https://other.example/").unwrap());
+        let no = Instant::now();
+        let (before, after) = (no.checked_sub(Duration::from_secs(1)), Some(no + Duration::from_secs(1)));
+        let asked = |refused: &mut Refused, site: &Site, pressed, heard| refused.binds(site, pressed, way_out(heard, false, false));
+        let mut refused = Refused::default();
+        assert_eq!(asked(&mut refused, &evil, before, true), Leaves::Opens, "never refused");
+        refused.no(evil.clone(), no);
+        // Hours later is the same instant to it: no clock is read.
+        for pressed in [None, before] {
+            assert_eq!(asked(&mut refused, &evil, pressed, false), Leaves::Unheard, "asked again by a script alone");
+        }
+        assert_eq!(asked(&mut refused, &site("https://EVIL.example/b?c").unwrap(), before, false), Leaves::Unheard, "another address of it");
+        assert_eq!(asked(&mut refused, &other, before, false), Leaves::Asks, "another site");
+        // He pressed elsewhere: a press is heard, and the refused site is still asked about.
+        assert_eq!(asked(&mut refused, &evil, after, true), Leaves::Asks);
+        assert_eq!(asked(&mut refused, &evil, after, false), Leaves::Asks);
+        assert_eq!(asked(&mut refused, &other, after, true), Leaves::Opens);
+        // A second no is quiet again, and the next page ends the quiet, never the no.
+        let again = no + Duration::from_secs(2);
+        refused.no(evil.clone(), again);
+        assert_eq!(asked(&mut refused, &evil, after, false), Leaves::Unheard);
+        refused.turned();
+        assert_eq!(asked(&mut refused, &evil, after, true), Leaves::Asks);
+        refused.yes(&evil);
+        assert_eq!(asked(&mut refused, &evil, after, true), Leaves::Opens);
+        assert_eq!(asked(&mut refused, &evil, after, false), Leaves::Asks);
+        // A mail address is one site, whatever it says.
+        refused.no(Site::Mail, again);
+        assert_eq!(asked(&mut refused, &site("mailto:b@example.org").unwrap(), after, false), Leaves::Unheard);
+    }
+
+    #[test]
+    fn his_question_names_a_host_and_never_a_mail_address() {
+        assert_eq!(site("https://Accounts.Example:8443/o?next=https%3A%2F%2Fa.example"), Some(Site::Host("accounts.example:8443".into())));
+        assert_eq!(site("http://user@xn--ggle-55da.com/"), Some(Site::Host("xn--ggle-55da.com".into())));
+        for mail in ["mailto:someone@example.org", "mailto:Votre session est finie. Appelez le 01 02 03 04 05.", &format!("mailto:{}", "a".repeat(100_000))] {
+            assert_eq!(site(mail), Some(Site::Mail), "{}", &mail[..20]);
+        }
+        assert_eq!(site(&format!("https://{}.example/", "a".repeat(HOST))), None);
+        assert_eq!(site(&format!("https://{}:8443/", "a".repeat(HOST))), Some(Site::Host(format!("{}:8443", "a".repeat(HOST)))));
+        for none in ["javascript:alert(1)", "tel:0102030405", "https://", "about:blank"] {
+            assert_eq!(site(none), None, "{none}");
+        }
+    }
 
     #[test]
     fn a_page_hands_the_browser_another_sites_address_over_https_and_nothing_else() {
