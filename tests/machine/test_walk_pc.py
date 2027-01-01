@@ -1,5 +1,5 @@
 """The PC's own loop (`MachineAgents.resume_paused`: schedule, claim, resume, the dispatcher's turn) on the stand-in vendor
-(`tests/agents/limits/standin_vendor.py`): a run cut in the middle of its work by a refusal that came after the launch's own probe
+(`tests/agents/limits/walking/standin_vendor.py`): a run cut in the middle of its work by a refusal that came after the launch's own probe
 window comes back with NO hand, on the table's next unit, the turn a real subprocess. The runner's service loop that calls
 `resume_paused` on a timer is not run here (its own tests); everything it calls is."""
 
@@ -17,7 +17,7 @@ from galaius.agents import run as run_module
 from galaius.agents.limits import walk
 from galaius.agents.providers import CodexProvider
 from galaius.agents.run import run_agent
-from tests.agents.limits.test_walk_living import _Standin, _out, standin   # noqa: F401 — the fixture
+from tests.agents.limits.walking.test_walk_living import _Standin, _out, standin   # noqa: F401 — the fixture
 from tests.machine.test_machine_agents import _agents, base   # noqa: F401 — the fixture
 from tests.support.agents import install_provider, read_usage, use_policy
 
@@ -79,7 +79,7 @@ async def test_member_3_claude_shut_on_every_login_the_conversation_is_continued
     from galaius.agents.limits import walk
     from galaius.agents.run import run_agent as launch
     from tests.support.agents import install_provider, use_policy
-    from tests.agents.limits.test_walk_living import _Standin, _continue
+    from tests.agents.limits.walking.test_walk_living import _Standin, _continue
     from galaius.agents import run as run_module
 
     class _OtherStandin(_Standin):
@@ -114,7 +114,7 @@ async def test_member_6_a_lent_run_steps_down_models_of_its_one_program_on_the_s
     from galaius.agents.limits import walk
     from galaius.agents.limits.subscriptions import RunSubscription
     from galaius.agents.run import run_agent as launch
-    from tests.agents.limits.test_walk_living import _Standin, _continue
+    from tests.agents.limits.walking.test_walk_living import _Standin, _continue
     from tests.support.agents import install_provider, use_policy
 
     class _OtherStandin(_Standin):

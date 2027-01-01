@@ -3,7 +3,7 @@ never repeats the same (model, login) turn. Same stand-in, same fixture as `test
 
 import pytest
 
-from tests.agents.limits.test_walk_living import (  # noqa: F401 — the fixture is reused by name
+from tests.agents.limits.walking.test_walk_living import (  # noqa: F401 — the fixture is reused by name
     TABLE, _continue, _launch, _out, standin,
 )
 
@@ -42,7 +42,7 @@ from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription
 from galaius.agents.run import run_agent
-from tests.agents.limits.test_walk_living import STANDIN, _Standin
+from tests.agents.limits.walking.test_walk_living import STANDIN, _Standin
 from tests.agents.limits.test_resume_swap import _Claude, _stopped_run
 from tests.machine.test_machine_agents import _agents, base  # noqa: F401 — the fixture
 from tests.support.agents import install_provider, use_policy
