@@ -163,7 +163,9 @@ test("identity a person can USE is there; machine identity is not", () => {
     assert.ok(html.includes(fact), `missing ${fact}`);
   }
   assert.ok(!html.includes("4242"), "a pid is plumbing, not information");
-  assert.ok(!html.includes("abcd1234"), "so is a session id");
+  // What a person reads. The page holds the run id in an attribute (whose unsent words its box keeps), never on show.
+  const shown = html.replace(/<(script|style)[\s\S]*?<\/\1>/g, "").replace(/<[^>]*>/g, "");
+  assert.ok(!shown.includes("abcd1234"), "so is a session id");
 });
 
 test("a run with no definition does not render an empty system-prompt row", () => {
