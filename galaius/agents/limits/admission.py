@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Self
@@ -36,7 +36,8 @@ HoldReason = Literal["usage_limit", "login_lost", "memory"]
 class MemoryReading(BaseModel):
     """The agents' memory past its soft limit (`SoftMemory.hold`): since when, the working set's share of the slice's cap,
     the share it waits under, and the slice's largest tenants that are no agent run (a browser venue, a shared server)
-    with their working sets in GB — waiting frees none of it, so the line names them for someone to stop."""
+    with their working sets in GB — waiting frees none of it, so the line names them for someone to stop. With the PC as a
+    whole short, those outside the slice (a job an agent started there, his own programs)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -214,11 +215,12 @@ class Hold(BaseModel):
             return f"en pause : connexion {self.provider} perdue" + (f" ({login})" if login else "") + (", reprise sans clic une fois reconnectée sur ce PC (dans les 24 h : au-delà, « Continuer »)" if promise else "")
         memory = self.cause
         assert isinstance(memory, MemoryReading)
+        taken = (" (hors agents, " + ", ".join(f"{name} : {gb:.1f} Go" for name, gb in memory.holders) + ")") if memory.holders else ""
         if memory.pc_stall_percent is not None and memory.pc_stall_release_percent is not None:
-            return (f"en pause : le PC attend sa mémoire {memory.pc_stall_percent:.0f} % du temps"
+            return (f"en pause : le PC attend sa mémoire {memory.pc_stall_percent:.0f} % du temps{taken}"
                     + (f", reprise sous {memory.pc_stall_release_percent:g} %" if promise else ""))
         if memory.pc_available_gb is not None and memory.pc_release_gb is not None:
-            return (f"en pause : mémoire du PC à {memory.pc_available_gb:.1f} Go libres"
+            return (f"en pause : mémoire du PC à {memory.pc_available_gb:.1f} Go libres{taken}"
                     + (f", reprise au-dessus de {memory.pc_release_gb:.1f} Go" if promise else ""))
         held_by = (" (dont " + ", ".join(f"{name} : {gb:.1f} Go" for name, gb in memory.holders) + ", hors agents)") if memory.holders else ""
         return (f"en pause : mémoire des agents à {memory.used_percent:.0f} % de leur plafond{held_by}"
@@ -355,10 +357,18 @@ class SoftMemory(BaseModel):
     def holders(self, count: int = 3) -> tuple[tuple[str, float], ...]:
         """The slice's `count` largest children that are no run's own scope, each with its working set in GB (those holding
         0.1 GB or more); none when there is none."""
-        if self.cgroup is None:
-            return ()
-        sizes = sorted(((child.name, used) for child in self.cgroup.iterdir()
-                        if child.is_dir() and not child.name.startswith(RUN_SCOPE_PREFIX) and (used := _working_set(child)) and used >= 1e8),
+        return () if self.cgroup is None else self._largest((self.cgroup,), count, 1e8)
+
+    def outside(self, count: int = 2) -> tuple[tuple[str, float], ...]:
+        """The `count` largest programs of this user beside the slice, as `holders`, those of 1 GB or more: on 2026-12-31 a test an
+        agent ran there held 10 GB and every agent waited, the line naming only how little was free."""
+        manager = next((above for above in self.cgroup.parents if above.name.startswith("user@")), None) if self.cgroup is not None else None
+        return () if manager is None else self._largest([manager / name for name in ("app.slice", "background.slice")], count, 1e9)
+
+    @staticmethod
+    def _largest(folders: Iterable[Path], count: int, least: float) -> tuple[tuple[str, float], ...]:
+        sizes = sorted(((child.name, used) for folder in folders if folder.is_dir() for child in folder.iterdir()
+                        if child.is_dir() and not child.name.startswith(RUN_SCOPE_PREFIX) and (used := _working_set(child)) and used >= least),
                        key=lambda size: size[1], reverse=True)
         return tuple((name, used / 1e9) for name, used in sizes[:count])
 
@@ -401,7 +411,8 @@ class SoftMemory(BaseModel):
                    if pc is not None and not pc_clear else {})
         if stall is not None and not stall_clear:
             pc_said |= dict(pc_stall_percent=max(stall), pc_stall_release_percent=self.stall_release_percent)
-        return Hold(cause=MemoryReading(at=since, used_percent=used, release_percent=self.small_percent if small else self.release_percent, holders=self.holders(),
+        return Hold(cause=MemoryReading(at=since, used_percent=used, release_percent=self.small_percent if small else self.release_percent,
+                                        holders=self.outside() if pc_said else self.holders(),
                                         **pc_said))
 
 
