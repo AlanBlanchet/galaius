@@ -219,6 +219,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             logger.info("projects folder: %s", line)
         # Before anything reads which cut runs come back by themselves (`EndWatch`, `_resume_paused`): from when they do.
         await asyncio.to_thread(reg.cut_resume_since)
+        # And how long this computer was off or asleep before this start (`Awake`): none of it counts against what waited.
+        await asyncio.to_thread(reg.looked_awake)
         # Its own unit as this galaius writes it (beside the person's apps, its own memory cap): read at the service's next start.
         from galaius.machine.service import MACHINE_SERVICE   # circular: service imports this runner
         refresh = getattr(MACHINE_SERVICE, "refresh", None)

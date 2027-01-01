@@ -61,6 +61,7 @@ from galaius.agents.catalog.community import CommunityAgent
 from galaius.isolation.fence import FenceSpec
 from galaius.host import person_desktop, person_session
 from galaius.config.place_rules import PLACE_RULES
+from galaius.host.awake import Awake
 from galaius.host.paths import UserPaths
 from galaius.host.file_lock import LockTimeout, SoleHolder, exclusive
 from galaius.host.file_stamp import FileStamp, StampedReads
@@ -1574,6 +1575,35 @@ def shared_state_seen(name: str) -> bytes | None:
     """Shared state `name` (`shared_state`) as last written, read without its lock: each write replaces it whole, so a
     reader showing it never waits behind a writer holding the lock."""
     return _read_private(shared_state_path(name))
+
+
+#: Where this computer keeps when it was looking at its agents (`Awake`): written by its service's look (`looked_awake`).
+_AWAKE = "awake"
+#: `awake` as read, per agents folder, with the stamp of the file it was read from.
+_AWAKE_READ: dict[str, tuple[FileStamp | None, Awake]] = {}
+
+
+def awake() -> Awake:
+    """When this computer was looking at its agents (`Awake`), read again only once its file moved: asked for each run a look reads."""
+    path = shared_state_path(_AWAKE)
+    stamp, known = FileStamp.at(path), _AWAKE_READ.get(str(path))
+    if known is None or known[0] != stamp:
+        known = _AWAKE_READ[str(path)] = stamp, Awake.read(_read_private(path) if stamp is not None else None)
+    return known[1]
+
+
+def awake_since(moment: float, *, now: float | None = None) -> float:
+    """Seconds this computer was on and looking since `moment` (`Awake.seconds`): what every wait that ends by itself is counted in
+    (a cut run's day, a queued message's hours), never the hours of a computer switched off or asleep."""
+    return awake().seconds(moment, time.time() if now is None else now)
+
+
+def looked_awake(now: float | None = None) -> Awake:
+    """This computer's service looks at its agents at `now`: kept (`Awake.seen`), before that look reads anything a wait decides."""
+    with shared_state(_AWAKE) as (raw, write, _keep):
+        seen = Awake.read(raw).seen(time.time() if now is None else now)
+        write(seen.written())
+    return seen
 
 
 def shared_state_path(name: str) -> Path:
@@ -4013,7 +4043,8 @@ def _over(run: AgentRun) -> bool:
     """Whether `run`, as recorded, is done, or ended too long ago to come back by itself: nothing another release's code would read in its
     stream is acted on, so a listing never reads it again for that. 2026-12-25: a release changed that code, and the next `agents spawn`
     read the 10 GB of 2,135 ended runs under the line's lock, over two minutes, and wrote every record."""
-    return run.status == "done" or run.status in TERMINAL_STATUSES and run.finished_at is not None and time.time() - run.finished_at > CUT_RESUME_WINDOW
+    return run.status == "done" or (run.status in TERMINAL_STATUSES and run.finished_at is not None
+                                    and time.time() - run.finished_at > CUT_RESUME_WINDOW and awake_since(run.finished_at) > CUT_RESUME_WINDOW)
 
 
 #: What `_derive` writes back on a run's record.
@@ -4278,8 +4309,9 @@ def settle_gone() -> list[AgentRun]:
 #: How soon after an automatic resume the same cut means it did not come back (`cut_resume`'s loop guard): the run is
 #: then left to a person; a usage refusal heard this soon after its resume means the window did not reopen.
 RESUME_GRACE = 300.0
-#: How long after its end a run cut with its process or by a back-off (`WINDOWED_CUTS`) still comes back by itself: a few hours of a
-#: restarted PC, never weeks. A record older than that is abandoned work: resuming it re-runs a stale brief against a repository
+#: How long after its end a run cut with its process or by a back-off (`WINDOWED_CUTS`) still comes back by itself, counted while
+#: this computer was on (`awake_since`): one switched off or asleep for a day, or two weeks, finds what was at work when it
+#: stopped (owner 2027-01-01: 13 runs stayed stopped after 29 h off). A record older than that is abandoned work: resuming it re-runs a stale brief against a repository
 #: that moved on (2026-11-24: 37 old runs woke at once). Left to a person: « Continuer » still resumes it. A lost login and a
 #: usage limit already due are bound by it too (`cut_resume`).
 CUT_RESUME_WINDOW = 24 * 3600.0
@@ -4512,13 +4544,14 @@ def _cut_owed(run: AgentRun, *, now: float | None = None) -> CutOwed | None:
     if cause is None or run.finished_at is None:
         return None
     moment = time.time() if now is None else now
-    aged = moment - run.finished_at > CUT_RESUME_WINDOW
+    aged = awake_since(run.finished_at, now=moment) > CUT_RESUME_WINDOW
     if (aged and cause in WINDOWED_CUTS) or run.finished_at < _cut_since():
         return None
     if relaunch_owed(run, now=now):
         return CutOwed(cause, "relaunch", run.finished_at)
     if run.resumed_at is not None and (run.resumed_at >= run.finished_at or (
-            cause not in SELF_TIMED_CUTS and run.resumed_cut in (None, cause) and run.finished_at - run.resumed_at <= RESUME_GRACE)):
+            cause not in SELF_TIMED_CUTS and run.resumed_cut in (None, cause) and run.finished_at - run.resumed_at <= RESUME_GRACE
+            and not _cut_with_pc(run, moment))):
         return None
     if cause not in SELF_TIMED_CUTS and run.resumed_cut == cause and run.resumed_cuts >= AUTO_RESUMES_PER_CUT:
         return None
@@ -4532,8 +4565,17 @@ def _cut_owed(run: AgentRun, *, now: float | None = None) -> CutOwed | None:
         at = {"usage_limit": limit_resume_at, "network_lost": network_resume_at, "no_response": network_resume_at, "overloaded": overload_resume_at}[cause](run, now=now)
         # A resume nobody took within `CUT_RESUME_WINDOW` of falling due is as stale as a process cut: the pool refusal or another
         # login open is due at the cut itself, a named reset at that instant (a reset a day away still resumes on time).
-        return None if at is None or moment - at > CUT_RESUME_WINDOW else CutOwed(cause, "itself", at)
+        return None if at is None or awake_since(at, now=moment) > CUT_RESUME_WINDOW else CutOwed(cause, "itself", at)
     return CutOwed(cause, "itself", run.finished_at)
+
+
+def _cut_with_pc(run: AgentRun, moment: float) -> bool:
+    """`run`'s process went away as this computer stopped (`Awake.left_between`: between its last word and the moment it was
+    found gone): cut minutes after a resume, it is no resume that did not come back (`RESUME_GRACE`). A computer restarted and
+    switched off again five minutes later would leave every run it had just resumed to a person. Its resumes in a row are
+    still counted (`AUTO_RESUMES_PER_CUT`): a run that takes its computer down does not loop."""
+    return run.finished_at is not None and awake().left_between(
+        run.finished_at, max(run.finished_at, run.interruption.at) if run.interruption is not None else run.finished_at, moment)
 
 
 def cut_resume_since(*, now: float | None = None) -> float:
@@ -4573,7 +4615,7 @@ def schedule_resumes(*, now: float | None = None) -> list[tuple[AgentRun, CutOwe
     moment = time.time() if now is None else now
     owed: dict[str, tuple[AgentRun, CutOwed]] = {}
     for run in _stored_records():
-        if run.finished_at is not None and moment - run.finished_at <= CUT_RESUME_WINDOW and cut_cause(run) in ("usage_limit", "overloaded", "login_lost"):
+        if run.finished_at is not None and awake_since(run.finished_at, now=moment) <= CUT_RESUME_WINDOW and cut_cause(run) in ("usage_limit", "overloaded", "login_lost"):
             from galaius.agents.limits import usage_asks   # noqa: PLC0415 — circular: usage_asks reads run records
 
             usage_asks.read_for_resume(run, refused=True)   # when it comes back is judged on every login it could move to, read
@@ -4615,8 +4657,8 @@ def claim_resume(run_id: str, *, signed_in: bool = False, now: float | None = No
                                              "resumed_cuts": stored.resumed_cuts + 1 if stored.resumed_cut == cause else 1})
 
 
-#: How long a cut due at once (a process gone or killed: `cut_resume` at its end) may stay unclaimed before the runs it answers
-#: stop waiting on it (`self_resuming`): the runner claims one within a pass or two. 2026-12-04 / 12-05: b810a47f and 03173abd,
+#: How long a cut due at once (a process gone or killed: `cut_resume` at its end) may stay unclaimed, this computer on (`awake_since`),
+#: before the runs it answers stop waiting on it (`self_resuming`): the runner claims one within a pass or two. 2026-12-04 / 12-05: b810a47f and 03173abd,
 #: cut with their process, were never resumed, and their asker waited for them until a person redid the work 36 h later.
 RESUME_OVERDUE = 600.0
 
@@ -4631,7 +4673,7 @@ def self_resuming(run: AgentRun, *, now: float | None = None) -> bool:
     cut = cut_resume(run, now=moment)
     if cut is None and _cut_owed(run, now=moment) is not None:   # still in line: its place starts it
         return True
-    overdue = cut is not None and cut.cause not in SELF_TIMED_CUTS and cut.at is not None and moment - cut.at > RESUME_OVERDUE
+    overdue = cut is not None and cut.cause not in SELF_TIMED_CUTS and cut.at is not None and awake_since(cut.at, now=moment) > RESUME_OVERDUE
     return (cut is not None and not overdue) or relaunch_pending(run, now=moment)
 
 

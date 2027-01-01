@@ -1214,7 +1214,7 @@ def _note_undelivered(run_id: str, item: QueueItem, now: float, error: str) -> N
     """Write down that `item`, a run's message to `run_id`, ended unread (expired, refused, given up): the next look tells who sent it. Called under
     `run_id`'s lock, as `CriticRounds.note` writes its own state under one."""
     with reg.shared_state(UNDELIVERED) as (raw, write, _keep):
-        kept = [entry for entry in undelivered(raw) if now - entry.expired_at <= UNDELIVERED_KEPT_SECONDS and entry.message_id != item.message_id]
+        kept = [entry for entry in undelivered(raw) if reg.awake_since(entry.expired_at, now=now) <= UNDELIVERED_KEPT_SECONDS and entry.message_id != item.message_id]
         kept.append(Undelivered(run_id=run_id, message_id=item.message_id, sender=item.sender, enqueued_at=item.enqueued_at, expired_at=now, error=error))
         write(json.dumps([entry.model_dump() for entry in kept[-UNDELIVERED_KEPT:]]).encode())
 
@@ -1236,7 +1236,7 @@ def _unread_locked(run_id: str, item: QueueItem, error: str) -> None:
 
 
 def _expire_old_locked(run_id: str, now: float, bound: float) -> bool:
-    """Every message of `run_id` still pending after `bound` seconds (its queueing) is `failed` with `EXPIRED_ERROR`, while the
+    """Every message of `run_id` still pending after `bound` seconds of this computer on (its queueing) is `failed` with `EXPIRED_ERROR`, while the
     caller owns the run lock: his own reads it as not delivered (`failed_items`) and a caller still waiting on it reads the
     failure (`messaging`). A person's is also logged and put in the run's transcript, where the CLI and the editor read it
     (`reg.note_error_locked`), its run read as failed when he wrote it within `reg.CUT_RESUME_WINDOW`; a run's is written down
@@ -1249,7 +1249,9 @@ def _expire_old_locked(run_id: str, now: float, bound: float) -> bool:
     turn began (`replied`, said so) or not (`failed`, expired)."""
     hours, expired = bound / 3600, False
     for item in _items(_state(run_id)):
-        age = now - (item.started_at or item.enqueued_at)
+        # While this computer was on (`reg.awake_since`): switched off or asleep, nothing could start the turn that reads it. 2027-01-01:
+        # after 29 h off, every message that waited was dropped as « expired after 29.1 h ».
+        age = reg.awake_since(item.started_at or item.enqueued_at, now=now)
         if item.state == "pending" and age > bound:
             error = EXPIRED_ERROR.format(hours=hours)
         elif item.state == "running" and age > reg.CUT_RESUME_WINDOW:

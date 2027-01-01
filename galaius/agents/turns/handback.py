@@ -567,7 +567,8 @@ def _resume(asker_id: str, *, overdue: bool = False) -> messaging.Delivery | Lat
     # What the person waits on is handed however late (`owed_since`): 2026-12-28, two directors' reports were still owed to his
     # conversation the next day. One dropped is written in the log and said to the run it was for, once.
     newest = ended[-1]
-    if not overdue and now - max(turn_end, newest.finished_at or 0.0) > Config().agent_message_expiry_hours * 3600:
+    # Those hours are this computer's on (`reg.awake_since`): switched off for a day, it hands what was owed when it stopped.
+    if not overdue and reg.awake_since(max(turn_end, newest.finished_at or 0.0), now=now) > Config().agent_message_expiry_hours * 3600:
         recent = [run for run in ended if (run.finished_at or 0.0) >= owed_since()]   # an older one was dropped before this computer said so
         if not recent or not _awaited(asker):
             if recent and say_undelivered(newest.run_id, [asker.run_id]):
@@ -960,6 +961,7 @@ class EndWatch(BaseModel):
         two. A look replayed queues nothing twice (one message per ended turn, `_resume`)."""
         deliveries: list[messaging.Delivery] = []
         now = time.time()
+        reg.looked_awake(now)   # before anything a wait decides is read: what this computer's time off is not counted against
         left = self.left_owed(now)
         due = {run_id for run_id, failure in self.failed.items() if failure.next_at <= now} | {run_id for run_id, at in self.grouping.items() if at <= now}
         for run_id in dict.fromkeys((*left, *sorted(set(self.ended()) | due))):
