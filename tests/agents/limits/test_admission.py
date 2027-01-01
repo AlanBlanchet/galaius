@@ -335,7 +335,7 @@ def test_a_line_waiting_on_every_login_names_their_accounts_and_the_one_this_pc_
     if member:
         assert "@" not in said, said
     else:
-        assert "(ce PC : first@example.org)" in said and f"(abonnement {str(held.id)[:8]})" in said, said
+        assert "(ce PC : first@example.org)" in said and "(un autre abonnement)" in said and str(held.id)[:8] not in said, said
         assert said.endswith(f"; other@example.org n'est plus connecté sur ce PC (vu le {datetime.fromtimestamp(day_ago):%d/%m}) : "
                              "le reconnecter dans Facturation › Abonnements"), said
 
@@ -372,7 +372,7 @@ def test_a_held_login_is_named_by_its_records_e_mail_and_a_lost_login_alone_by_i
     quota.note_login("claude", "bbbb000000000002")
     quota.note_login("claude", "cccc000000000003", subscription=held.id)
     said = Hold.said((_held(), _held(held.id, hours=31)), promise=False)
-    assert f"(abonnement {str(held.id)[:8]} : held@example.org)" in said and "reconnecter" not in said, said
+    assert "(held@example.org)" in said and str(held.id)[:8] not in said and "reconnecter" not in said, said
     lost = Hold(cause=quota.Pause(reason="login_lost", at=time.time()), provider="claude")
     assert Hold.said((lost,), promise=False) == "en pause : connexion claude perdue (ce PC : first@example.org)"
 

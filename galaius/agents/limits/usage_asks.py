@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from galaius.account.caller import Caller
 from galaius.agents import registry as reg
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
-from galaius.agents.limits import held, quota, walk
+from galaius.agents.limits import held, login_names, quota, walk
 from galaius.agents.limits.subscriptions import Subscription, SubscriptionRefused
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.providers import PROVIDERS, held_environment
@@ -41,7 +41,8 @@ VENDOR_SECONDS = 15
 
 class ServerUsage(BaseModel):
     """`GET /v1/machines/subscription-usage`: the readings the server holds for this PC's owner, of each subscription signed in
-    here (`subscriptions`) and of this PC's own login of each program (`logins`)."""
+    here (`subscriptions`) and of this PC's own login of each program (`logins`). The same answer names each of them
+    (`login_names.AccountNames`): one read keeps both."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -58,10 +59,13 @@ class ServerUsage(BaseModel):
                 response = client.get("/v1/machines/subscription-usage", timeout=5.0)
             if response.status_code != 200:
                 raise CatalogConnectionError(f"HTTP {response.status_code}")
-            return cls.model_validate_json(response.content)
+            value = cls.model_validate_json(response.content)
         except (httpx.HTTPError, CatalogConnectionError, ValueError, OSError) as error:   # ValueError: an unreadable token, an answer not read
             log.info("his logins' usage could not be read from the server: %s", error)
             return cls()
+        with suppress(ValueError, OSError):   # names that cannot be kept are asked for by whoever needs them
+            login_names.AccountNames.keep(connection, response.content)
+        return value
 
     def of(self, login: Login) -> tuple[UsageWindow, ...]:
         provider, subscription = login
@@ -141,6 +145,8 @@ async def read_unread(logins: Sequence[Login], environment: Mapping[str, str], r
     side by side (`VENDOR_SECONDS` at most in all). Never raises: one that cannot be read stays unread, and says so in the log."""
     try:
         if not (due := _claim(_unread(logins, rule, environment), "program" if vendor else "server", environment)):
+            # What waits on them names each by its account (`admission.Hold.said`); the server's reading below carries the names too.
+            await asyncio.to_thread(login_names.learn, logins)
             return
         server = await asyncio.to_thread(ServerUsage.asked)
         for provider, subscription in due:
@@ -197,5 +203,8 @@ def read_for_resume(run: "reg.AgentRun", *, refused: bool = False) -> None:
         if shut or rule.reached(Subscription.readings(run.provider, run.subscription_id)) is not None:
             # A conversation of his at a share goes to another login of its program alone (`walk.of_run`): no other program is asked.
             read_now(_walked_from(run, programs=shut or run.origin == "pc"), dict(Caller.environ()), rule)
+            # The turn may go on on another login: one his server lists as his here (`walk.of_run`), both named by their account in
+            # the line saying so (`walk.handover_line`). The reading above, when one was asked, is this answer too: nothing asked twice.
+            login_names.AccountNames.current(online=True)
     except Exception as error:   # noqa: BLE001 — see `read_unread`
         log.warning("run %s: the usage of the logins it could move to was not read: %s", run.run_id[:8], error)
