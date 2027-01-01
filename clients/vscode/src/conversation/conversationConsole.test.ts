@@ -1564,13 +1564,30 @@ test("a cold composer opens on the remembered catalog and a Start sent before th
   }
 });
 
-test("a cold composer repainted by the live route list keeps the picked route, model and text", () => {
+/** The conversation page run in Chrome behind a stand-in for VS Code's door. `saved` is the state VS Code hands the page;
+ *  `probe` runs after the page's own script. Gives the page as Chrome left it, timers of its first two seconds run. */
+function pageRun(name: string, html: string, saved: unknown, probe: string): string {
   const chrome = process.env.CHROME_BIN ?? "/usr/bin/google-chrome";
   assert.ok(fs.existsSync(chrome), "the extension visual-test image must provide Chrome");
-  const artifactDir = path.resolve(TEST_OUT, "conversation-cold-draft");
+  const artifactDir = path.resolve(TEST_OUT, name);
   fs.mkdirSync(artifactDir, { recursive: true });
   const profile = path.join(artifactDir, `profile-${process.pid}-${Date.now()}`);
   const page = path.join(artifactDir, `page-${process.pid}-${Date.now()}.html`);
+  fs.writeFileSync(page, html.replace(
+    "const vscode = acquireVsCodeApi();",
+    `const vscode = { messages: [], saved: ${JSON.stringify(saved)}, postMessage(message) { this.messages.push(message); }, ` +
+      "getState() { return this.saved; }, setState(value) { this.saved = value; } };",
+  ).replace("</script>", `\n${probe}\n</script>`));
+  try {
+    return execFileSync(chrome, ["--headless=new", "--no-sandbox", "--disable-gpu", `--user-data-dir=${profile}`,
+      "--virtual-time-budget=2000", "--dump-dom", page], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } finally {
+    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(page, { force: true });
+  }
+}
+
+test("a cold composer repainted by the live route list keeps the picked route, model and text", () => {
   const route = (id: string, availability: string) => ({
     id, label: id, provider: "provider-a", connection: "api", availability, reason: "",
     charge_path: "metered_api", cost_certainty: "known", billing_note: "Every token is billed.",
@@ -1585,12 +1602,10 @@ test("a cold composer repainted by the live route list keeps the picked route, m
     phase: "ready",
     catalog: { version: 1, routes: [route("first-api", "available"), route("picked-api", "available")], criteria: ["best-fit"],
       cataloged_at: 1787875200 },
-  }).replace(
-    "const vscode = acquireVsCodeApi();",
-    "const vscode = { messages: [], saved: { coldDraft: { text: 'Explain this workspace', route: 'picked-api', " +
-      "kind: 'model', selection: 'picked-api-model', focused: true, caret: 7 } }, postMessage(message) { this.messages.push(message); }, " +
-      "getState() { return this.saved; }, setState(value) { this.saved = value; } };",
-  ).replace("</script>", `
+  });
+  // The state is the one an earlier version wrote (`coldDraft`): the page moves it among its drafts.
+  const rendered = pageRun("conversation-cold-draft", html, { coldDraft: { text: "Explain this workspace", route: "picked-api",
+    kind: "model", selection: "picked-api-model", focused: true, caret: 7 } }, `
 const box = document.getElementById("message");
 const restored = document.getElementById("route").value === "picked-api" &&
   document.getElementById("selection").value === "picked-api-model" &&
@@ -1605,10 +1620,11 @@ const patched = document.documentElement === page && document.activeElement === 
   /1 unavailable route/.test(document.querySelector(".route-issues")?.textContent || "");
 box.value = "Explain this workspace, briefly";
 box.dispatchEvent(new Event("input", { bubbles: true }));
-const kept = vscode.saved.coldDraft.text === "Explain this workspace, briefly" && vscode.saved.coldDraft.route === "picked-api";
+const kept = vscode.saved.drafts.new.text === "Explain this workspace, briefly" && vscode.saved.drafts.new.route === "picked-api" &&
+  !("coldDraft" in vscode.saved);
 document.getElementById("composer").requestSubmit();
 window.dispatchEvent(new MessageEvent("message", { data: { type: "started", ok: true } }));
-const dropped = !("coldDraft" in vscode.saved);
+const dropped = !("new" in vscode.saved.drafts);
 box.value = "Typing on";
 box.focus();
 window.dispatchEvent(new MessageEvent("message", { data: ${JSON.stringify(switchedOff)} }));
@@ -1619,16 +1635,63 @@ const switched = !box.disabled && document.activeElement === box && box.value ==
 const before = vscode.messages.length;
 document.getElementById("composer").requestSubmit();
 const refusedStart = vscode.messages.length === before;
-document.body.dataset.draft = [restored, patched, kept, dropped, switched, refusedStart].join(",");
-</script>`);
-  fs.writeFileSync(page, html);
-  try {
-    const rendered = execFileSync(chrome, ["--headless=new", "--no-sandbox", "--disable-gpu", `--user-data-dir=${profile}`,
-      "--dump-dom", page], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    assert.match(rendered, /data-draft="true,true,true,true,true,true"/,
-      "restored, patched in place, kept on input, dropped once started, typeable when the picked route switched off, no start without one");
-  } finally {
-    fs.rmSync(profile, { recursive: true, force: true });
-    fs.rmSync(page, { force: true });
-  }
+document.body.dataset.draft = [restored, patched, kept, dropped, switched, refusedStart].join(",");`);
+  assert.match(rendered, /data-draft="true,true,true,true,true,true"/,
+    "restored, patched in place, kept on input, dropped once started, typeable when the picked route switched off, no start without one");
+});
+
+test("an open conversation keeps its own unsent words and the place he reads at", () => {
+  // His page can stop under him (its process ended, or froze for good): VS Code hands the page's state to the view made
+  // again, so what that state holds is what comes back. One draft per conversation, gone once sent; the place he had
+  // scrolled to, or the end when he was at the end.
+  const turns = Array.from({ length: 60 }, (_, index) => ({ kind: "text", text: `Answer ${index}. ${"Long enough to take room. ".repeat(6)}` }));
+  const open = document({ phase: "ready" }, { name: "second", status: "stopped", turns,
+    run: { run_id: "run-b", kind: "conversation", capabilities: ["resume"] } });
+  const now = Date.now();
+  const drafts = { "new": { text: "new words", at: now }, "run:run-a": { text: "for A", at: now }, "run:run-b": { text: "for B", at: now },
+    "run:run-old": { text: "written long ago", at: 1 } };
+  const rendered = pageRun("conversation-kept-words", open, { drafts, place: { scope: "run:run-b", end: false, top: 300 } }, `
+const box = document.getElementById("message");
+const pane = document.getElementById("transcript");
+const draftOf = (scope) => (vscode.saved.drafts || {})[scope];
+const input = (text) => { box.value = text; box.dispatchEvent(new Event("input", { bubbles: true })); };
+const answer = (ok) => window.dispatchEvent(new MessageEvent("message", { data: { type: "sent", ok } }));
+const submit = () => document.getElementById("composer").requestSubmit();
+const seen = {};
+seen.restored = box.value === "for B" && !box.disabled;
+seen.place = Math.abs(pane.scrollTop - 300) < 2;
+input("for B, more");
+seen.kept = draftOf("run:run-b")?.text === "for B, more" && draftOf("run:run-a")?.text === "for A" && draftOf("new")?.text === "new words";
+seen.oldForgotten = !draftOf("run:run-old");
+submit();
+seen.onItsWay = box.value === "" && draftOf("run:run-b")?.text === "for B, more";
+answer(true);
+seen.goneOnceSent = !draftOf("run:run-b") && draftOf("run:run-a")?.text === "for A";
+input("next"); submit(); answer(false);
+seen.backWhenRefused = box.value === "next" && draftOf("run:run-b")?.text === "next";
+submit(); input("typed while it goes"); answer(true);
+seen.typedSinceStays = box.value === "typed while it goes" && draftOf("run:run-b")?.text === "typed while it goes";
+input("");
+seen.emptied = !draftOf("run:run-b");
+pane.scrollTop = 120; pane.dispatchEvent(new Event("scroll"));
+setTimeout(() => {
+  const place = vscode.saved.place || {};
+  seen.placeKept = place.scope === "run:run-b" && place.end === false && Math.abs(place.top - 120) < 2;
+  pane.scrollTop = pane.scrollHeight; pane.dispatchEvent(new Event("scroll"));
+  setTimeout(() => {
+    seen.endKept = (vscode.saved.place || {}).end === true;
+    document.body.dataset.seen = Object.entries(seen).filter(([, ok]) => !ok).map(([name]) => name).join(",") || "all";
+  }, 400);
+}, 400);`);
+  assert.match(rendered, /data-seen="all"/, `not held: ${rendered.match(/data-seen="([^"]*)"/)?.[1] ?? "the page did not finish"}`);
+
+  // Another conversation's place is not this one's, and words sent while an earlier page was on show are not shown again.
+  const other = pageRun("conversation-kept-words", open,
+    { drafts: { "run:run-b": { text: "already sent", at: now, sending: true } }, place: { scope: "run:run-a", end: false, top: 300 } }, `
+const box = document.getElementById("message");
+const pane = document.getElementById("transcript");
+const atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40;
+window.dispatchEvent(new MessageEvent("message", { data: { type: "sent", ok: true } }));
+document.body.dataset.seen = [atEnd, box.value === "", !(vscode.saved.drafts || {})["run:run-b"]].join(",");`);
+  assert.match(other, /data-seen="true,true,true"/, "at the end, the sent words out of the box, their draft gone");
 });

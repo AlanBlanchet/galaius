@@ -1215,7 +1215,9 @@ export function chatDocument(
   const resumeNotice = resumeUnavailable
     ? `<p class="console-state">This conversation cannot be resumed here. Start a new conversation to continue.</p>`
     : "";
-  const composer = `${resumeNotice}<form id="composer" data-cold-start="${coldStart ? "1" : "0"}"
+  // Whose words the box holds and whose place the transcript is at, for the page's kept state: the new conversation, or this one.
+  const kept = coldStart ? "new" : run ? `run:${run.run_id}` : "";
+  const composer = `${resumeNotice}<form id="composer" data-cold-start="${coldStart ? "1" : "0"}" data-kept="${escapeHtml(kept)}"
          data-lifecycle-locked="${lifecycleLocked ? "1" : "0"}">
          <ul id="palette" role="listbox" aria-label="Commands" hidden>${menu}</ul>
          <textarea id="message" rows="3" data-ready-placeholder="${escapeHtml(readyPlaceholder)}"
@@ -1395,21 +1397,44 @@ document.querySelectorAll('input[name="selection-kind"]').forEach((radio) => {
 });
 refreshSelection(false);
 
-// The cold composer's route, model and text live in the webview's own state as well: the live route list repaints this
-// document when it differs from the remembered one, and a Start refused after that repaint must not lose what was written.
-const coldDraftKept = Boolean(form && messageBox && routeSelect && selectionBox && form.dataset.coldStart === "1");
-function keepColdDraft(text, focused = document.activeElement === messageBox) {
-  vscode.setState({ ...(vscode.getState() || {}), coldDraft: {
-    text, route: routeSelect.value, kind: selectionKind(), selection: selectionBox.value,
-    focused, caret: messageBox.selectionStart } });
+// What he wrote and has not sent lives in the webview's own state, one draft per box: the new conversation's (with its route
+// and model) and each open conversation's. VS Code hands that state to the next document of this view and to the view made
+// again after its page stopped, so the words come back; a repaint by the live route list, or a send refused after one, loses
+// nothing either. A draft goes once its words were sent or emptied, and when nobody came back to it for a month.
+const keptScope = form ? form.dataset.kept || "" : "";
+const draftKept = Boolean(keptScope && messageBox);
+const coldDraftKept = Boolean(draftKept && routeSelect && selectionBox && form.dataset.coldStart === "1");
+const DRAFT_DAYS = 30;
+function draftsNow() {
+  const state = vscode.getState() || {};
+  const drafts = { ...(state.drafts || {}) };
+  // The new conversation's draft as an earlier version kept it.
+  if (state.coldDraft && !drafts.new) drafts.new = { ...state.coldDraft, at: Date.now() };
+  const oldest = Date.now() - DRAFT_DAYS * 86400000;
+  for (const scope of Object.keys(drafts)) if (!(drafts[scope].at >= oldest)) delete drafts[scope];
+  return drafts;
 }
-function dropColdDraft() {
+function setDrafts(drafts) {
   const { coldDraft, ...rest } = vscode.getState() || {};
-  vscode.setState(rest);
+  vscode.setState({ ...rest, drafts });
 }
-if (coldDraftKept) {
-  const draft = (vscode.getState() || {}).coldDraft;
-  const option = draft && Array.from(routeSelect.options).find((candidate) => candidate.value === draft.route);
+// sending: these words are on their way, the box emptied; they stay kept until the host says they went.
+function keepDraft(text, sending = false, focused = document.activeElement === messageBox) {
+  if (!draftKept) return;
+  const drafts = draftsNow();
+  if (!text && !coldDraftKept) delete drafts[keptScope];
+  else drafts[keptScope] = { text, at: Date.now(), sending, focused, caret: messageBox.selectionStart,
+    ...(coldDraftKept ? { route: routeSelect.value, kind: selectionKind(), selection: selectionBox.value } : {}) };
+  setDrafts(drafts);
+}
+function dropDraft() {
+  const drafts = draftsNow();
+  delete drafts[keptScope];
+  setDrafts(drafts);
+}
+if (draftKept) {
+  const draft = draftsNow()[keptScope];
+  const option = coldDraftKept && draft && Array.from(routeSelect.options).find((candidate) => candidate.value === draft.route);
   if (option && option.dataset.available === "1" && form.dataset.lifecycleLocked !== "1") {
     routeSelect.value = draft.route;
     const kind = document.querySelector('input[name="selection-kind"][value="' + (draft.kind === "criterion" ? "criterion" : "model") + '"]');
@@ -1430,14 +1455,16 @@ if (coldDraftKept) {
       setTimeout(() => window.removeEventListener("focus", resume), 1000);
     }
   }
-  const keep = () => keepColdDraft(messageBox.value);
+  const keep = () => keepDraft(messageBox.value);
   messageBox.addEventListener("input", keep);
   messageBox.addEventListener("focus", keep);
   // A document being replaced never runs this timer; focus that really left (another control, the editor) is recorded.
-  messageBox.addEventListener("blur", () => setTimeout(() => keepColdDraft(messageBox.value, false), 0));
-  selectionBox.addEventListener("input", keep);
-  routeSelect.addEventListener("change", keep);
-  document.querySelectorAll('input[name="selection-kind"]').forEach((radio) => radio.addEventListener("change", keep));
+  messageBox.addEventListener("blur", () => setTimeout(() => keepDraft(messageBox.value, false, false), 0));
+  if (coldDraftKept) {
+    selectionBox.addEventListener("input", keep);
+    routeSelect.addEventListener("change", keep);
+    document.querySelectorAll('input[name="selection-kind"]').forEach((radio) => radio.addEventListener("change", keep));
+  }
 }
 // The live route list, patched in place: the picked route and model stay when the route still runs, the box keeps focus and text.
 window.addEventListener("message", (event) => {
@@ -1466,7 +1493,7 @@ window.addEventListener("message", (event) => {
   if (msg.issues && billing) billing.insertAdjacentHTML("afterend", msg.issues);
   refreshSelection(!kept);
   if (kept) selectionBox.value = model;
-  if (coldDraftKept) keepColdDraft(messageBox.value);
+  if (coldDraftKept) keepDraft(messageBox.value);
 });
 
 // One interaction is one transaction. Collect every provider-advertised field, then cross the
@@ -1542,7 +1569,7 @@ if (form) {
     if (!text.trim()) return;
     if (routeSelect && !(routeSelect.value && routeSelect.selectedOptions[0]?.dataset.available === "1")) return;
     inFlight = text;
-    if (coldDraftKept) keepColdDraft(text);
+    keepDraft(text, true);
     if (routeSelect && selectionBox) {
       vscode.postMessage({ type: "start", text, routeId: routeSelect.value,
                            selectionKind: selectionKind(), selection: selectionBox.value });
@@ -1556,11 +1583,22 @@ if (form) {
     const msg = event.data;
     if (!msg || (msg.type !== "sent" && msg.type !== "started")) return;
     box.removeAttribute("data-sending");
-    if (msg.ok) { inFlight = ""; if (coldDraftKept) dropColdDraft(); return; }
+    const draft = draftKept ? draftsNow()[keptScope] : undefined;
+    if (msg.ok) {
+      inFlight = "";
+      // Only the words that went: what he typed since stays. A document painted while they were on their way shows them
+      // again in its box, and they leave it here.
+      if (draft && draft.sending) {
+        if (box.value === draft.text) box.value = "";
+        dropDraft();
+      }
+      return;
+    }
     // Put it back exactly as written, and put the cursor where they left it, so the fix is to
     // press Enter again rather than to retype from memory.
     if (inFlight && !box.value) box.value = inFlight;
     inFlight = "";
+    keepDraft(box.value);
     box.focus();
   });
   window.addEventListener("message", (event) => {
@@ -1626,6 +1664,7 @@ if (form) {
     if (!li || li.dataset.needsAgent) return;
     vscode.postMessage({ type: "command", command: li.dataset.command });
     box.value = "";
+    keepDraft("");
     closePalette();
   };
   document.getElementById("cmds").addEventListener("click", () => {
@@ -1655,6 +1694,7 @@ if (form) {
       box.value = box.value.slice(0, at) + msg.text + box.value.slice(at);
       box.focus();
       box.selectionStart = box.selectionEnd = at + msg.text.length;
+      keepDraft(box.value);
     }
   });
   form.addEventListener("submit", (e) => { e.preventDefault(); send(); });
@@ -1715,6 +1755,18 @@ window.addEventListener("message", (event) => {
   if (activity) activity.innerHTML = msg.html;
 });
 follow(true);
+// Where he is reading is kept the same way, for the conversation on show: a document painted again, or the view made again
+// after its page stopped, opens there; at the end when he was at the end, or on another conversation.
+if (main && keptScope) {
+  const place = (vscode.getState() || {}).place;
+  if (place && place.scope === keptScope && !place.end && Number.isFinite(place.top)) main.scrollTop = place.top;
+  let placeLater = 0;
+  main.addEventListener("scroll", () => {
+    clearTimeout(placeLater);
+    placeLater = setTimeout(() => vscode.setState({ ...(vscode.getState() || {}),
+      place: { scope: keptScope, end: atBottom(), top: main.scrollTop } }), 150);
+  }, { passive: true });
+}
 // Assigning webview.html creates a new document asynchronously. Provider events can arrive before
 // this script is listening, so ask the extension to replay its current finite state once only.
 vscode.postMessage({ type: "ready" });
