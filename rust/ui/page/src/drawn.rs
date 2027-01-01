@@ -91,7 +91,7 @@ fn conversation(asked: Asked) -> String {
 }
 
 fn list(asked: Asked, list: List) -> String {
-    let spot = Spot { list, root: asked.root, today: asked.today, workspace: asked.workspace, project: asked.project, from: asked.c, english: asked.lang == "en", clock: asked.clock, lines: asked.projects.clone().unwrap_or_default() };
+    let spot = Spot { list, root: asked.root, today: asked.today, workspace: asked.workspace, project: asked.project, from: asked.c, english: asked.lang == "en", clock: asked.clock, lines: asked.projects.clone().unwrap_or_default(), held: false };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
     let mut shown = Places { spot, now, open: Some(asked.card).filter(|card| !card.is_empty()), ..Places::default() };
     (shown.projects, shown.rows) = (asked.projects, asked.rows);
@@ -104,7 +104,7 @@ fn list(asked: Asked, list: List) -> String {
     }
     let (spot, title) = (&shown.spot, shown.title());
     page(&Drawn {
-        english: spot.english, root: &spot.root, today: &spot.today, title: &title, facts: serde_json::to_string(spot).unwrap_or_default(), rows: match spot.list { List::Board => Look::Board, List::Waits => Look::ListRows, List::Projects => Look::Lines },
+        english: spot.english, root: &spot.root, today: &spot.today, title: &title, facts: serde_json::to_string(spot).unwrap_or_default(), rows: shown.rows(),
         up: false, still: shown.still(), part: &|part: Part| shown.part(part), dock: None,
     }, &asked.files, &Answer { nonce: asked.nonce, keep: asked.keep })
 }

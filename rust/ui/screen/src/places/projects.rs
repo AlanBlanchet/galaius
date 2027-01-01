@@ -136,14 +136,15 @@ impl Places {
         std::iter::once(title).chain(self.loose().map(row)).collect()
     }
 
-    /// The line at the top: whose list it is, and the keys that make, list and find, each on the page that does it.
+    /// The line at the top: whose list it is, the places of the app unless what holds it draws them, and the keys that make,
+    /// list and find, each on the page that does it.
     pub(super) fn projects_head(&self) -> Block {
         let language = self.language();
         let key = |sign: Sign, name: &'static str, more: &str| block(Look::ListKeyBare).goes(format!("{}{more}", self.spot.projects_today())).named(name).with(Node::Sign(sign, Look::KeySign)).into();
         block(Look::Head)
             .key("line")
             .with(block(Look::ListTitle).role(Role::Heading(1)).with(words(language.projects_all())))
-            .all(self.apps().map(|key| Block { look: if key.lit { Look::HeadKeyLit } else { Look::HeadKey }, ..key.on }.with(Node::Sign(key.sign, Look::KeySign)).with(words(key.says)).into()))
+            .all(self.apps().into_iter().filter(|_| !self.spot.held).map(|key| Block { look: if key.lit { Look::HeadKeyLit } else { Look::HeadKey }, ..key.on }.with(Node::Sign(key.sign, Look::KeySign)).with(words(key.says)).into()))
             .all([key(Sign::Plus, language.new_project(), "&new=1"), key(Sign::Agent, language.by_agents(), "&by=agents"), key(Sign::Search, language.search(), "")])
     }
 

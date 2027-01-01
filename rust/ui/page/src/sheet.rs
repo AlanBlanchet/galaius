@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use galaius_screen::conversation::Part;
-use galaius_screen::look::{Along, Colour, Look, Place, Style, WIDE};
+use galaius_screen::look::{Along, Colour, Look, Place, Style, OPEN, WIDE};
 use galaius_screen::node::Block;
 use galaius_screen::sign::Sign;
 
@@ -69,6 +69,7 @@ fn declarations(style: &Style, wide: bool) -> String {
     if style.wraps { say("flex-wrap", "wrap".into()) }
     if let Some(high) = style.band { say("width", "100%".into()); say("height", px(high)) }
     if style.scrolls { say("overflow-y", "auto".into()); say("overscroll-behavior-y", "contain".into()); say("min-height", "0".into()) }
+    if style.own { say("flex", "none".into()) }
     if style.column { say("flex", if wide { "1 1 0" } else { "0 0 84%" }.into()); say("min-width", if wide { "240px" } else { "0" }.into()); say("scroll-snap-align", "start".into()) }
     if style.lines > 0 {
         say("display", "-webkit-box".into());
@@ -128,7 +129,7 @@ pub fn css() -> String {
         12,
         1134 / 2 - 24,
         Colour::Line as usize,
-        670 / 2,
+        OPEN as u32 / 2,
         Look::Lines as usize,
     );
     out

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use galaius_ui_core::client::encode;
+use galaius_ui_core::client::{decode, encode};
 use galaius_ui_core::lists::Waiting;
 use galaius_ui_core::read::Read;
 use serde::Serialize;
@@ -57,6 +57,8 @@ pub struct Spot {
     pub clock: i32,
     /// His projects as they were drawn, for the program that takes them over; empty elsewhere.
     pub lines: Vec<Line>,
+    /// What holds this screen draws the places of the app itself: a window, at its side.
+    pub held: bool,
 }
 
 /// An answer or a reply he gave here.
@@ -134,6 +136,24 @@ impl Spot {
     /// The same list on the page this one takes the place of.
     fn projects_today(&self) -> String {
         format!("{}/#chat?project=*", self.root)
+    }
+
+    /// What the address `place` of a list names (« b/{project}?c={run} », « y/all », « p/all »): the list, its project
+    /// (None: every project's), the conversation he came from (« »: none). None: no list is there.
+    pub fn named(place: &str) -> Option<(List, Option<String>, String)> {
+        let (path, query) = place.split_once('?').unwrap_or((place, ""));
+        let (at, of) = path.split_once('/')?;
+        let list = match (at, of) {
+            ("p", "all") => List::Projects,
+            ("y", of) if !of.is_empty() => List::Waits,
+            ("b", of) if !of.is_empty() && of != "all" => List::Board,
+            _ => return None,
+        };
+        if of.contains('/') {
+            return None;
+        }
+        let from = query.split('&').find_map(|pair| pair.strip_prefix("c=")).map(decode).unwrap_or_default();
+        Some((list, Some(decode(of)).filter(|of| of != "all"), from))
     }
 
     /// `list` from here, of this project where it has one.
@@ -263,6 +283,20 @@ impl Places {
         self.spot.project.as_ref().map_or_else(|| list.to_owned(), |project| format!("{list} · {}", project.name))
     }
 
+    /// What holds its rows.
+    pub fn rows(&self) -> Look {
+        match self.spot.list {
+            List::Board => Look::Board,
+            List::Waits => Look::ListRows,
+            List::Projects => Look::Lines,
+        }
+    }
+
+    /// What the box he answers in says before he does.
+    pub fn hint(&self) -> &'static str {
+        self.language().reply_hint()
+    }
+
     /// Whether the list scrolls inside its own columns, never as a whole.
     pub fn still(&self) -> bool {
         self.spot.list == List::Board
@@ -334,7 +368,7 @@ impl Places {
             (false, false) => "",
         };
         let line = block(Look::BoxLine)
-            .with(Node::Field(Field { look: Look::Field, hint: language.reply_hint().into() }))
+            .with(Node::Field(Field { look: Look::Field, hint: self.hint().into() }))
             .with(block(Look::SendKey).press(Press::Send).named(language.send()).with(Node::Sign(Sign::Send, Look::SendSign)));
         let mut dock = vec![block(Look::Box).key(format!("box-{id}")).with(line)];
         if !says.is_empty() {

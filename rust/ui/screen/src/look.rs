@@ -134,15 +134,19 @@ pub struct Style {
     /// One of the columns of a line that slides: on a phone most of its room, the next one at its edge; else as wide as the
     /// others.
     pub column: bool,
+    /// As wide as what it holds, whatever room its line has left.
+    pub own: bool,
 }
 
 const PLAIN: Style = Style {
     along: Along::Down, place: Place::Fill, gap: 0.0, pad: [0.0; 4], out: [0.0; 4], ground: None, ink: None, edge: None, round: [0.0; 4], letters: (0.0, 0.0, 0),
-    grows: false, ends: false, widest: None, share: None, side: None, least: None, mono: false, slides: false, turns: false, wraps: false, lines: 0, only: None, whole: false, centred: false, ruled: false, band: None, scrolls: false, column: false,
+    grows: false, ends: false, widest: None, share: None, side: None, least: None, mono: false, slides: false, turns: false, wraps: false, lines: 0, only: None, whole: false, centred: false, ruled: false, band: None, scrolls: false, column: false, own: false,
 };
 
 /// As wide as this, a place is a computer's; under it, a phone's.
 pub const WIDE: f32 = 700.0;
+/// The widest what is open over a list is read.
+pub const OPEN: f32 = 670.0;
 /// The longest line that reads well.
 const MEASURE: f32 = 669.0;
 
@@ -304,6 +308,8 @@ looks! {
     BoardLeaves Style { along: Along::Across, place: Place::Middle, gap: 8.0, ink: Some(Colour::Accent), letters: (14.0, 20.0, 400), ..PLAIN };
     Lanes Style { along: Along::Across, place: Place::Fill, gap: 24.0, grows: true, slides: true, ..PLAIN };
     Lane Style { gap: 16.0, pad: [24.0, 24.0, 0.0, 24.0], round: [22.0; 4], ground: Some(Colour::Inset), column: true, ..PLAIN };
+    /// One that holds nothing: on a phone its title's room alone, so the next one is what he sees.
+    LaneBare Style { gap: 16.0, pad: [24.0, 24.0, 0.0, 24.0], round: [22.0; 4], ground: Some(Colour::Inset), own: true, ..PLAIN }, wide Style { gap: 16.0, pad: [24.0, 24.0, 0.0, 24.0], round: [22.0; 4], ground: Some(Colour::Inset), column: true, ..PLAIN };
     LaneHead Style { along: Along::Across, gap: 4.0, letters: (14.0, 20.0, 600), ..PLAIN };
     LaneCount Style { ink: Some(Colour::Quiet), letters: (14.0, 20.0, 400), ..PLAIN };
     LaneCards Style { gap: 16.0, pad: [0.0, 0.0, 24.0, 0.0], grows: true, scrolls: true, ..PLAIN };

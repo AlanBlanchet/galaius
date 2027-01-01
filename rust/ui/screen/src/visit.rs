@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use galaius_ui_core::client::{encode, Body, Client, Done, Error, Plain};
 use galaius_ui_core::lists::{All, Answered, Waiting};
-use galaius_ui_core::platform::{Clock as _, Platform};
+use galaius_ui_core::api::Bytes;
+use galaius_ui_core::platform::{Clock as _, Pending, Platform};
 use galaius_ui_core::tokens::Theme;
 use serde_json::json;
 
@@ -95,6 +96,13 @@ impl<P: Platform, H: Place> Visit<P, H> {
                 }
             }
         }));
+    }
+
+    /// The bytes of a picture it shows; None: not signed in yet, or no address of its server.
+    pub fn bytes(&self, address: &str) -> Option<Pending<Result<Vec<u8>, Error>>> {
+        let client = self.0.client.borrow().clone()?;
+        let place = address.strip_prefix(&self.0.shown.borrow().spot.root).unwrap_or(address);
+        Some(client.ask(Bytes::of(place, &self.0.platform.server())?))
     }
 
     /// What it shows now, read by what paints it.
@@ -447,7 +455,7 @@ impl<P: Platform, H: Place> Visit<P, H> {
     }
 
     /// Whether it left, once the server says it.
-    fn ends<A: 'static>(&self, given: Given, told: Option<galaius_ui_core::platform::Pending<Result<A, Error>>>) {
+    fn ends<A: 'static>(&self, given: Given, told: Option<Pending<Result<A, Error>>>) {
         let visit = self.clone();
         self.0.place.runs(Box::pin(async move {
             let left = match told {
