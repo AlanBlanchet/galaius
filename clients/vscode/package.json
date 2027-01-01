@@ -397,6 +397,7 @@
           "name": "Conversation",
           "type": "webview",
           "contextualTitle": "Galaius agent chat",
+          "when": "!galaius.conversationAway",
           "visibility": "visible",
           "initialSize": 5
         }

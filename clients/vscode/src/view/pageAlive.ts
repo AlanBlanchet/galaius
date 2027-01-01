@@ -4,9 +4,8 @@
  * said so has been silent for a minute in front of him (`Silence`; wired in pageAgain.ts).
  *
  * Writing a page's document again does not bring it back: the frame VS Code would hand it to runs in the process that
- * stopped (seen in VS Code 1.135: the panel stays flat grey). The webview itself is made again, which the extension can
- * do for a panel (it closes it and opens another). A side-bar view is VS Code's to make: the conversation view is not
- * watched, and a stopped one comes back when he hides and shows its side bar.
+ * stopped (seen in VS Code 1.135: the panel stays flat grey). The webview itself is made again: a panel is closed and
+ * another opened; a side-bar view is VS Code's to make, which it does when the view's `when` key goes off and on.
  *
  * No `vscode` import here: these two are plain, and tested as such. */
 
@@ -38,6 +37,9 @@ export function saysAlive(html: string): string {
   return `${html.slice(0, first)}<script${nonce ? ` nonce="${nonce}"` : ""}>${SCRIPT}</script>\n${html.slice(first)}`;
 }
 
+/** What a look at a page finds. */
+export type Look = "wait" | "again" | "ask";
+
 /** How long a page has been silent in front of him. */
 export class Silence {
   private silent: number | undefined;
@@ -50,21 +52,27 @@ export class Silence {
     this.writing = writing;
   }
 
-  /** One look, every `LOOKS_MS`. `watched`: the page is in front of him (shown, in the window he is in). True: make the
-   *  webview again, and once more each minute it stays silent after that (the webview was not made again). Never a page
- *  that has not said it is alive once (its lines did not run: nothing is known of it),
-   *  never over words he is writing that the page does not keep. */
-  look(now: number, watched: boolean): boolean {
+  /** One look, every `LOOKS_MS`. `watched`: the page is in front of him (shown, in the window he is in). « again »: make
+   *  the webview again, and once more each minute it stays silent after that (the webview was not made again). « ask »:
+   *  it holds words he is writing that the page does not keep, so he is asked first, and again only after as long of the
+   *  same. Never a page that has not said it is alive once (its lines did not run: nothing is known of it). */
+  look(now: number, watched: boolean): Look {
     const since = this.looked === undefined ? Infinity : now - this.looked;
     this.looked = now;
-    if (this.silent === undefined) return false;
+    if (this.silent === undefined) return "wait";
     if (!watched) {
       this.silent = 0;
-      return false;
+      return "wait";
     }
     if (since <= LOOKS_MS + LATE_MS) this.silent += since;
-    if (this.silent < SILENT_MS || this.writing) return false;
+    if (this.silent < SILENT_MS) return "wait";
     this.silent = 0;
-    return true;
+    return this.writing ? "ask" : "again";
+  }
+
+  /** He is being asked about it: nothing counts until he has answered. */
+  asking(now: number): void {
+    this.looked = now;
+    if (this.silent !== undefined) this.silent = 0;
   }
 }

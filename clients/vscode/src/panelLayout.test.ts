@@ -45,11 +45,15 @@ test("the side bar holds the conversation and nothing else", () => {
     "anything else in this container is the roster creeping back into the side bar");
 });
 
-test("the conversation needs no when-clause, being alone", () => {
-  /* It used to hide behind `galaius.inConversation` so the roster could have the column back.
-     With the roster gone to the main panel there is nothing to trade the column with — and a
-     `when` clause is what made VS Code dispose this view and blank the sidebar on the second open. */
-  assert.equal(byId("galaiusAgents.chat").when, undefined);
+test("the conversation shows while nobody has set its key", () => {
+  /* It used to hide behind `galaius.inConversation` so the roster could have the column back: a key that had to be
+     set for the view to show, which blanked the sidebar on the second open. With the roster gone to the main panel
+     there is nothing to trade the column with.
+
+     Its one key today is the other way round: set only for the moments a view whose page stopped is away, so that
+     VS Code makes it again (chatView.ts). A first start, an older state or an extension that did not start leave the
+     key unset, and the view on show. */
+  assert.equal(byId("galaiusAgents.chat").when, "!galaius.conversationAway");
 });
 
 test("every view still declares a size, so none silently collapses to nothing", () => {
@@ -79,8 +83,8 @@ test("a view that VS Code can dispose is never written to afterwards", () => {
   assert.match(chat, /if \(!this\.view\?\.visible\) return;/,
     "render() must refuse a hidden view — writing to one VS Code tore down throws, it does not no-op");
 
-  /* Kept even though no view carries a `when` today: VS Code disposes a webview view whenever it
-     hides, and this file cost a blanked sidebar once already. The guard is cheap; rediscovering it
+  /* The view's key disposes it when its page stopped, and VS Code disposes a webview view whenever it
+     hides: this file cost a blanked sidebar once already. The guard is cheap; rediscovering it
      is not. */
 });
 

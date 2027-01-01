@@ -52,6 +52,8 @@ import {
 import { sessionTabs } from "./sessionTabs";
 import { IO_SCHEME, ioTarget } from "./format/ioDocument";
 import { agentsDir } from "../paths";
+import { pageAgain } from "../view/pageAgain";
+import { saysAlive } from "../view/pageAlive";
 import { conversationRuntimeMinimum, resolveConversationBackend } from "./conversationBackend";
 import type {
   AgentEvent,
@@ -248,6 +250,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     await vscode.commands.executeCommand("galaiusAgents.chat.focus");
   }
 
+  /** The view's `when` key in the manifest, written so that the view shows while nobody has set it: a first start, an
+   *  older state or an extension that did not start never hides it. Set only for the moments a stopped view is away. */
+  private static readonly AWAY = "galaius.conversationAway";
+
+  /** The view is made again where it stood, on what it showed (the agent, the conversation), and the place he is
+   *  writing in keeps the keyboard. */
+  private async back(): Promise<void> {
+    await vscode.commands.executeCommand("setContext", ChatViewProvider.AWAY, false);
+    await vscode.commands.executeCommand(`${ChatViewProvider.viewId}.focus`, { preserveFocus: true });
+    this.render();
+  }
+
   public resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
     // This view now carries `when: galaius.inConversation`, so VS Code DISPOSES it every time the
@@ -264,6 +278,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       if (this.view === view) this.view = undefined;
       this.rendered = undefined;  // the next view starts empty; a stale id would skip the paint
     });
+    // Its page stopped (pageAlive.ts): VS Code disposes the view once its key says it is away, and makes another when
+    // the key says it is back.
+    pageAgain(view, () => void vscode.commands.executeCommand("setContext", ChatViewProvider.AWAY, true), () => void this.back(), this.log);
     // Asked once, not per render: the answer only changes when the CLI is upgraded, and a panel
     // that shells out on every repaint is a panel that stutters while an agent is working. The
     // memoisation lives in knownModes(), shared with the spawn picker and the workspace default —
@@ -725,7 +742,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       "N",
     );
     const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    this.view.webview.html = agentDocument(nonce, body, DIM_FOREGROUND);
+    this.view.webview.html = saysAlive(agentDocument(nonce, body, DIM_FOREGROUND));
     this.rendered = undefined;  // the next conversation must repaint, not be skipped as unchanged
   }
 
@@ -759,7 +776,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     const mine = all.find((r) => r.run_id === this.runId);
     const parentRun = mine?.parent_run_id ? all.find((r) => r.run_id === mine.parent_run_id) : undefined;
     const projection = this.conversationActivity();
-    this.view.webview.html = chatDocument({
+    this.view.webview.html = saysAlive(chatDocument({
       parent: parentRun ? { runId: parentRun.run_id, title: conversationTitle(parentRun as never) } : null,
       // A fresh nonce per render: the CSP admits only scripts carrying it, so nothing that
       // arrives in an agent's output can execute even if the escaping were ever wrong.
@@ -800,7 +817,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       console: this.console(),
       activity: projection.activity,
       billing: projection.billing,
-    });
+    }));
   }
 
   /** Offer a workspace file and hand its path back to the composer.

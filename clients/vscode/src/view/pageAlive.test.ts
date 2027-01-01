@@ -5,7 +5,7 @@ import { ALIVE, LOOKS_MS, saysAlive, Silence, SILENT_MS } from "./pageAlive.ts";
 /** Looks every `every` ms from `from`, `looks` times: the times at which the page was made again. */
 function again(silence: Silence, from: number, every: number, looks: number, watched = true): number[] {
   const made: number[] = [];
-  for (let look = 1; look <= looks; look++) if (silence.look(from + look * every, watched)) made.push(from + look * every);
+  for (let look = 1; look <= looks; look++) if (silence.look(from + look * every, watched) === "again") made.push(from + look * every);
   return made;
 }
 
@@ -28,9 +28,15 @@ test("a page that stopped in front of him is made again, and one only slow or un
   silence.heard(false);
   assert.deepEqual(again(silence, 4_000_000, LOOKS_MS, 60, false), []);
   assert.deepEqual(again(silence, 4_300_000, LOOKS_MS, 20), [4_300_000 + SILENT_MS]);
-  // Words he is writing that the page does not keep: never made again over them.
+  // Words he is writing that the page does not keep: never made again over them. He is asked after the same minute,
+  // and again only after another minute of the same; while he is asked nothing counts.
   silence.heard(true);
-  assert.deepEqual(again(silence, 5_000_000, LOOKS_MS, 100), []);
+  const asks: number[] = [];
+  for (let look = 1; look <= 30; look++) if (silence.look(5_000_000 + look * LOOKS_MS, true) === "ask") asks.push(look * LOOKS_MS);
+  assert.deepEqual(asks, [SILENT_MS + LOOKS_MS, 2 * SILENT_MS + LOOKS_MS]);
+  for (let at = 5_150_000; at <= 5_900_000; at += LOOKS_MS) silence.asking(at);
+  assert.deepEqual(again(silence, 5_900_000, LOOKS_MS, 11), []);
+  assert.equal(silence.look(5_900_000 + 12 * LOOKS_MS, true), "ask");
 });
 
 test("a page's document says it is alive before any script of its own, under its own nonce", () => {
