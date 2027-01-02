@@ -327,6 +327,8 @@ pub struct Galaius {
     /// A list of his open in that conversation's place, on the screen every front shares.
     pub(crate) visited: Option<crate::talked::Visited>,
     pub(crate) usual: Option<String>,
+    /// The app asked for a place he is not on yet.
+    pub(crate) asked: bool,
     /// The words not sent yet of each place he writes in, and the place the box holds the words of.
     pub(crate) drafts: HashMap<String, String>,
     pub(crate) voice: Voice,
@@ -479,6 +481,7 @@ impl Galaius {
             talked: None,
             visited: None,
             usual: None,
+            asked: false,
             roles: HashMap::new(),
             room: room::share(CARD_WIDTH),
             entered: 0,
@@ -1637,6 +1640,10 @@ impl Galaius {
         if let Some(view) = self.talking() {
             return div().size_full().child(view.clone()).into_any_element();
         }
+        // The app's window has no page of its own: a file he opened, or its ground until his screen is read.
+        if self.lent() {
+            return div().size_full().bg(self.theme.colour.page).children(self.read.clone()).into_any_element();
+        }
         if self.state.selected.is_some() || self.in_project {
             return self.page(cx);
         }
@@ -2027,7 +2034,7 @@ impl Galaius {
     fn shell(&self) -> impl IntoElement {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let ground = |width: Pixels| div().flex_none().w(width).h_full().bg(colour.panel).border_r_1().border_color(colour.border_weak);
-        div().size_full().flex().bg(colour.page).when(!self.phone, |shell| shell.child(ground(size.rail)).when(self.state.selected.is_none(), |shell| shell.child(ground(self.sidebar_width))))
+        div().size_full().flex().bg(colour.page).when(!self.phone && !self.lent(), |shell| shell.child(ground(size.rail)).when(self.state.selected.is_none(), |shell| shell.child(ground(self.sidebar_width))))
     }
 
     /// The card shown while signing in, or when it failed: what happens, and what he can do about it.
@@ -2204,6 +2211,7 @@ impl Render for Galaius {
             // A kept session draws the window from its first frame: its rows come as they are read.
             Phase::Ready | Phase::Starting => {
                 let screen = match self.screen {
+                    _ if self.lent() => self.chat(cx),
                     Screen::Chat => self.chat(cx),
                     Screen::Home => match &self.read {
                         Some(read) => read.clone().into_any_element(),
@@ -2213,7 +2221,9 @@ impl Render for Galaius {
                     Screen::Sheet(at) => self.rooms.get(&at).map(|room| room.view().into_any_element()).unwrap_or_else(|| Empty.into_any_element()),
                 };
                 let screen = div().flex_1().min_w_0().min_h_0().child(screen);
-                if self.phone {
+                if self.lent() {
+                    div().size_full().flex().child(screen.h_full()).into_any_element()
+                } else if self.phone {
                     // What is open has a head of its own.
                     let open = self.screen == Screen::Chat && (self.state.selected.is_some() || self.in_project || self.visited.is_some());
                     div().size_full().flex().flex_col().when(!open, |body| body.child(self.phone_head(cx))).child(screen.w_full()).when(!open, |body| body.child(self.phone_bar(cx))).into_any_element()
@@ -2292,7 +2302,7 @@ impl Render for Galaius {
             .children(self.file.clone())
             .children(self.viewer(window, cx))
             .children(self.held_files(cx))
-            .children(self.tour(window, cx))
+            .children(Some(()).filter(|()| !self.lent()).and_then(|()| self.tour(window, cx)))
             .children(self.kept(window, cx))
             .when(self.bench.is_some(), |window| {
                 // Painted last: the frame's work is done.

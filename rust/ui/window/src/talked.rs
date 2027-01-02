@@ -15,6 +15,7 @@ use gpui_kit::*;
 
 use galaius_ui_core::tokens::Theme as Mode;
 use crate::board::Press;
+use crate::places::{page_of, CHAT};
 use crate::reader::File;
 use crate::shell::{self, Coming, Shell as _};
 use crate::view::{Galaius, Screen};
@@ -29,12 +30,46 @@ pub(crate) struct Talked {
 pub(crate) struct Visited {
     /// The conversation it stands over: he opens another, it is gone.
     over: Option<String>,
+    /// Which one it is, as its address names it (« b/{project} »).
+    place: String,
     pub(crate) view: Entity<Visiting>,
 }
 
 /// The address of `run`'s own page in this window.
 fn usual(run: &str, project: Option<&str>) -> String {
     format!("#chat?project={}&run={}", project.map(encode).unwrap_or_default(), encode(run))
+}
+
+/// The address, among the screens every front shares, of what today's page shows at `address` (« #chat?run=… »). None:
+/// they have none of it yet.
+fn shared(address: &str) -> Option<String> {
+    let place = address.trim_start_matches('/');
+    if place == "#for-you" {
+        return Some("y/all".into());
+    }
+    if page_of(place) != CHAT || ["files", "team", "settings", "meet", "new", "agent", "pc", "say"].iter().any(|page| said_of(place, page).is_some()) {
+        return None;
+    }
+    let project = said_of(place, "project").filter(|project| !project.is_empty() && project != "*");
+    let from = |run: Option<String>| run.map(|run| format!("?c={}", encode(&run))).unwrap_or_default();
+    match (said_of(place, "board").is_some(), said_of(place, "news").is_some(), said_of(place, "run"), project) {
+        (true, _, run, Some(project)) => Some(format!("b/{}{}", encode(&project), from(run))),
+        (true, ..) => None,
+        (_, true, run, _) => Some(format!("y/all{}", from(run))),
+        (_, _, Some(run), _) => Some(format!("c/{}", encode(&run))),
+        (_, _, None, _) => Some("p/all".into()),
+    }
+}
+
+/// Today's page of `list`, as the platform names it.
+fn today_of(list: List, project: Option<&str>) -> String {
+    let of = project.map_or_else(|| "*".to_owned(), encode);
+    format!("chat?project={of}{}", match list { List::Board => "&board=1", List::Waits => "&news=1", List::Projects => "" })
+}
+
+/// A list's address without what it says after: which list it is.
+fn list_of(place: &str) -> &str {
+    place.split('?').next().unwrap_or_default()
 }
 
 /// Where a press on an address of the screen leads.
@@ -96,7 +131,7 @@ struct Lent {
 impl Gives for Lent {
     fn goes(&self, address: &str, window: &mut Window, cx: &mut App) {
         let (led, run) = (leads(address, Some(&self.run)), self.run.clone());
-        let _ = self.view.update(cx, |view, cx| view.led(led, Some(run), address, window, cx));
+        let _ = self.view.update(cx, |view, cx| view.pressed(led, Some(run), address, window, cx));
     }
 
     fn picks(&self, cx: &mut App) -> Pending<Vec<(String, Vec<u8>)>> {
@@ -108,6 +143,9 @@ impl Gives for Lent {
     fn gone(&self, _: &mut Window, cx: &mut App) {
         let run = self.run.clone();
         let _ = self.view.update(cx, |view, cx| {
+            if view.lent() {
+                view.on_web(&usual(&run, None));
+            }
             view.usual = Some(run);
             cx.notify();
         });
@@ -135,7 +173,7 @@ struct Listed {
 impl Gives for Listed {
     fn goes(&self, address: &str, window: &mut Window, cx: &mut App) {
         let led = leads(address, None);
-        let _ = self.view.update(cx, |view, cx| view.led(led, None, address, window, cx));
+        let _ = self.view.update(cx, |view, cx| view.pressed(led, None, address, window, cx));
     }
 
     /// A list takes no file.
@@ -154,8 +192,10 @@ impl Gives for Listed {
 
 impl Galaius {
     /// Where a press on one of these screens led: `run` is the conversation it was made on, `address` what was pressed.
-    fn led(&mut self, led: Leads, run: Option<String>, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn pressed(&mut self, led: Leads, run: Option<String>, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         match led {
+            // The app's window draws the screens every front shares and no other: the rest is the web page's.
+            Leads::Usual | Leads::Agent(_) if self.lent() => self.on_web(address.trim_start_matches('/')),
             Leads::Usual => {
                 self.usual = run;
                 cx.notify();
@@ -177,6 +217,13 @@ impl Galaius {
                 cx.notify();
             }
             Leads::List(place) => self.visits(&place, window, cx),
+            Leads::Place(place) | Leads::Web(place) if self.lent() => {
+                // The page of today of the list he is on is not drawn here: a press never leads back to where he is.
+                let stays = shared(&place).is_some_and(|to| self.visited.as_ref().is_some_and(|visited| visited.place == list_of(&to)));
+                if stays || !self.shares(&place, window, cx) {
+                    self.on_web(&place);
+                }
+            }
             Leads::Place(place) => {
                 self.visited = None;
                 self.go_to(&place, window, cx);
@@ -185,12 +232,34 @@ impl Galaius {
         }
     }
 
+    /// Whether this window is the installed app's: it then draws the screens every front shares and nothing of its own,
+    /// and what those do not have is the app's web page (`host::Said::Elsewhere`).
+    pub(crate) fn lent(&self) -> bool {
+        cfg!(not(target_family = "wasm")) && galaius_ui_core::platform::opener().is_some()
+    }
+
+    /// The page at `address` as one of the screens every front shares; false: they have none of it.
+    pub(crate) fn shares(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(place) = shared(address) else { return false };
+        match leads(&format!("/{place}"), None) {
+            Leads::Talk(run, _) => self.lead(Press::Conversation(run), String::new(), window, cx),
+            Leads::List(place) => {
+                self.read = None;
+                if self.screen != Screen::Chat {
+                    self.show(Screen::Chat, cx);
+                }
+                self.visits(&place, window, cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// The list at `place` in the conversation's place, until he goes elsewhere.
     fn visits(&mut self, place: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some((list, project, from)), Some(reads)) = (Spot::named(place), self.reads.clone()) else { return };
         let project = project.map(|id| Project { name: self.project(&id, cx).map(|project| project.name).unwrap_or_default(), id });
-        let of = project.as_ref().map_or_else(|| "*".to_owned(), |project| encode(&project.id));
-        let today = format!("/#chat?project={of}{}", match list { List::Board => "&board=1", List::Waits => "&news=1", List::Projects => "" });
+        let today = format!("/#{}", today_of(list, project.as_ref().map(|project| project.id.as_str())));
         let spot = Spot {
             list,
             today,
@@ -205,8 +274,15 @@ impl Galaius {
         let gives = Rc::new(Listed { view: cx.weak_entity() });
         let (here, client, dark) = (self.here, reads.client(), self.theme.mode == Mode::Dark);
         let view = cx.new(|cx| Visiting::new(Places { spot, ..Places::default() }, here, Some(client), gives, dark, window, cx));
-        self.visited = Some(Visited { over: self.state.selected.clone(), view });
+        self.visited = Some(Visited { over: self.state.selected.clone(), place: list_of(place).to_owned(), view });
         cx.notify();
+    }
+
+    /// Today's page of the list he is on, as the platform names it.
+    pub(crate) fn visited_at(&self) -> Option<String> {
+        let visited = self.visited.as_ref().filter(|_| self.visiting().is_some())?;
+        let (list, project, _) = Spot::named(&visited.place)?;
+        Some(today_of(list, project.as_deref()))
     }
 
     /// The list drawn now in the conversation's place.
@@ -229,7 +305,10 @@ impl Galaius {
             });
         }
         if let Some(talked) = self.talked.as_ref().filter(|talked| Some(&talked.run) == run.as_ref()) {
+            // Opened before his projects were read, it learns its own here.
+            let project = self.its_project(self.state.page(), cx).map(|project| Project { id: project.id, name: project.name });
             talked.view.update(cx, |view, cx| {
+                view.belongs(project);
                 if std::mem::replace(&mut view.dark, dark) != dark {
                     cx.notify();
                 }
@@ -237,6 +316,10 @@ impl Galaius {
             return;
         }
         self.talked = None;
+        // The app's window with no conversation open stands on his projects.
+        if run.is_none() && !self.asked && self.lent() && self.visited.is_none() && self.read.is_none() && self.reads.is_some() && self.screen == Screen::Chat {
+            return self.visits("p/all", window, cx);
+        }
         let (Some(run), Some(reads)) = (run, self.reads.clone()) else { return };
         let open = self.state.page().cloned();
         let project = self.its_project(open.as_ref(), cx).map(|project| Project { id: project.id, name: project.name });
@@ -280,7 +363,7 @@ impl Galaius {
 mod tests {
     use galaius_ui_core::api::Bytes;
 
-    use super::{leads, usual, Leads};
+    use super::{leads, list_of, shared, usual, Leads};
 
     #[test]
     fn no_press_on_the_screen_leads_back_to_where_he_is() {
@@ -296,6 +379,16 @@ mod tests {
             assert_eq!((leads("/c/session%3Aa%20b?agents=1", run), leads("/c/r", run)), (Leads::Talk("session:a b".into(), "agents=1".into()), Leads::Talk("r".into(), String::new())));
             assert_eq!(leads("/#chat?project=p&board=1", run), Leads::Web("#chat?project=p&board=1".into()));
         }
+        // Today's pages that the shared screens have, by their address there; the others are the web page's.
+        let there = |address: &str| shared(address).map(|place| leads(&format!("/{place}"), None));
+        assert_eq!(there("#chat?project=p&run=session%3Aa"), Some(Leads::Talk("session:a".into(), String::new())));
+        assert_eq!((there("#chat?project=p&board=1"), there("#chat?project=p&board=1&run=r")), (Some(Leads::List("b/p".into())), Some(Leads::List("b/p?c=r".into()))));
+        assert_eq!((there("#for-you"), there("#chat?project=*&news=1")), (Some(Leads::List("y/all".into())), Some(Leads::List("y/all".into()))));
+        assert_eq!((there("#chat"), there("/#chat?project=*"), there("#chat?project=p")), (Some(Leads::List("p/all".into())), Some(Leads::List("p/all".into())), Some(Leads::List("p/all".into()))));
+        for elsewhere in ["#chat?project=p&files=", "#chat?project=p&settings=1", "#chat?new=1", "#chat?run=r&agent=x", "#chat?board=1", "#data", "#connectors", "#home"] {
+            assert_eq!(shared(elsewhere), None, "{elsewhere}");
+        }
+        assert_eq!((list_of("b/p?c=r"), list_of("p/all")), ("b/p", "p/all"));
         // A list is no conversation: its own page of today is a place as any other.
         assert_eq!((leads(&today, None), leads("/#chat?project=p&files=", None)), (Leads::Place(today[1..].to_owned()), Leads::Place("#chat?project=p&files=".into())));
     }

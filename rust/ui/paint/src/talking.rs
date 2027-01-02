@@ -371,6 +371,11 @@ impl Talking {
         pictured(asked, cx, move |view, ready| drop(view.pictures.insert(address, ready)));
     }
 
+    /// Its project, once whoever opened it knows it.
+    pub fn belongs(&self, project: Option<galaius_screen::conversation::Project>) {
+        self.talk.belongs(project);
+    }
+
     /// What stands over it is what `query` names, as its address would.
     pub fn stands(&self, query: &str) {
         self.talk.stands(Over::of(query), true);

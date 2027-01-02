@@ -45,11 +45,15 @@ impl Galaius {
                 let _ = view.update(cx, |view, cx| view.comes_back(cx));
                 let Asked::Open { place: Some(place) } = open else { continue };
                 going.set(true);
+                let _ = view.update(cx, |view, _| view.asked = true);
                 // Which workspace is his is known once he is signed in.
                 while view.read_with(cx, |view, _| view.reads.is_none()).unwrap_or(false) {
                     cx.background_executor().timer(SIGNED_LOOK).await;
                 }
-                let _ = view.update_in(cx, |view, window, cx| view.open_place(app, place, window, cx));
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.asked = false;
+                    view.open_place(app, place, window, cx);
+                });
                 going.set(false);
             }
             // The app is gone: so is its window.
@@ -60,6 +64,9 @@ impl Galaius {
 
     /// The place he is on, as the platform names it.
     fn place(&self, cx: &App) -> Option<String> {
+        if let Some(list) = self.visited_at() {
+            return Some(list);
+        }
         match self.screen {
             Screen::Home | Screen::Chat => match (&self.state.selected, &self.state.project) {
                 (Some(run), _) => Some(format!("chat?run={run}")),
