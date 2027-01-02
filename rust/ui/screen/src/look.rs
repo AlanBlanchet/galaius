@@ -247,7 +247,7 @@ looks! {
     Paragraph Style { along: Along::Flow, out: [0.0, 0.0, 12.0, 0.0], widest: Some(MEASURE), ..PLAIN };
     Tight Style { along: Along::Flow, widest: Some(MEASURE), ..PLAIN };
     Heading Style { along: Along::Flow, out: [12.0, 0.0, 8.0, 0.0], letters: (19.0, 28.0, 600), widest: Some(MEASURE), ..PLAIN };
-    List Style { pad: [0.0, 0.0, 0.0, 20.0], out: [0.0, 0.0, 8.0, 0.0], widest: Some(MEASURE), ..PLAIN };
+    List Style { pad: [0.0, 0.0, 0.0, 16.0], out: [0.0, 0.0, 8.0, 0.0], widest: Some(MEASURE), ..PLAIN };
     Item Style { out: [0.0, 0.0, 4.0, 0.0], ..PLAIN };
     Quote Style { pad: [0.0, 0.0, 0.0, 16.0], out: [0.0, 0.0, 12.0, 0.0], ink: Some(Colour::Quiet), ..PLAIN };
     Code Style { pad: [12.0, 16.0, 12.0, 16.0], out: [0.0, 0.0, 12.0, 0.0], ground: Some(Colour::Card), round: [14.0; 4], letters: (14.0, 21.0, 400), mono: true, slides: true, ..PLAIN };
