@@ -4,11 +4,12 @@ use galaius_screen::conversation::{Conversation, Facts, Older, Over, Part, Proje
 use galaius_screen::look::Look;
 use galaius_screen::places::told::{Cards, Line, Replies, Row};
 use galaius_screen::places::{List, Places, Spot};
-use galaius_ui_core::api::StreamPage;
+use galaius_ui_core::api::{ItemKind, StreamPage};
 use galaius_ui_core::lists::WaitingPage;
 use galaius_ui_core::read::Read;
 use web_time::{SystemTime, UNIX_EPOCH};
 
+use crate::html;
 use crate::sheet::{page, Answer, Drawn, Files};
 
 #[derive(Debug, thiserror::Error)]
@@ -54,6 +55,7 @@ pub fn draw(asked: &[u8]) -> Result<String, Undrawn> {
     let asked: Asked = serde_json::from_slice(asked)?;
     match asked.screen.as_str() {
         "conversation" => Ok(conversation(asked)),
+        "lines" => Ok(lines(asked)),
         "board" => Ok(list(asked, List::Board)),
         "waits" => Ok(list(asked, List::Waits)),
         "projects" => Ok(list(asked, List::Projects)),
@@ -61,7 +63,8 @@ pub fn draw(asked: &[u8]) -> Result<String, Undrawn> {
     }
 }
 
-fn conversation(asked: Asked) -> String {
+/// The conversation `asked` tells of, with the files and the answer it names.
+fn told(asked: Asked) -> (Conversation, Files, Answer) {
     let part = asked.page.as_ref().map(|page| page.run_id.clone()).filter(|run| !run.is_empty());
     let mut facts = Facts {
         root: asked.root,
@@ -82,12 +85,37 @@ fn conversation(asked: Asked) -> String {
         (page.events.lines(true), older)
     });
     let over = asked.work.map_or(Over::Nothing, |at| Over::Work(at as i64));
-    let shown = Conversation { facts, items, older, over, ..Conversation::default() };
+    (Conversation { facts, items, older, over, ..Conversation::default() }, asked.files, Answer { nonce: asked.nonce, keep: asked.keep })
+}
+
+fn conversation(asked: Asked) -> String {
+    let (shown, files, answer) = told(asked);
     let facts = &shown.facts;
     page(&Drawn {
         english: facts.english, root: &facts.root, today: &facts.today, title: &facts.title, facts: serde_json::to_string(facts).unwrap_or_default(), rows: Look::Rows,
         up: true, still: false, part: &|part: Part| shown.part(part), dock: Some(shown.dock()),
-    }, &asked.files, &Answer { nonce: asked.nonce, keep: asked.keep })
+    }, &files, &answer)
+}
+
+/// The end of a conversation for a page that is not ours and has no program yet: the last message he sent and what came
+/// after it, written as this conversation's rows (`html::lines`), with the sheet of those rows alone. None of his in what is
+/// read: the last answer alone. Nothing to place: nothing is written.
+fn lines(asked: Asked) -> String {
+    let (mut shown, files, _) = told(asked);
+    let last = |kinds: &[ItemKind]| shown.items.iter().rposition(|item| kinds.contains(&item.kind));
+    let Some(from) = last(&[ItemKind::Sent]).or_else(|| last(&[ItemKind::Final, ItemKind::Said, ItemKind::Stated])) else { return String::new() };
+    shown.items.drain(..from);
+    (shown.older, shown.over) = (Older::Whole, Over::Nothing);
+    let rows = shown.part(Part::Rows);
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("<style data-lines-sheet>{}</style><section data-lines", crate::sheet::lines(&rows));
+    html::attribute(&mut out, "data-run", &shown.facts.address);
+    html::attribute(&mut out, "data-version", &files.version);
+    out.push_str(" inert>");
+    out.push_str(&html::lines(&rows));
+    out + "</section>"
 }
 
 fn list(asked: Asked, list: List) -> String {
