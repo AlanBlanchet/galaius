@@ -207,3 +207,35 @@ fn lines_with_none_of_his_are_the_last_answer_alone_and_with_nothing_said_nothin
         assert_eq!(draw(nothing.as_bytes()).unwrap(), "");
     }
 }
+
+/// A conversation at work is read as a window of its newest lines: `lines` are the rows of such a window, `held` the
+/// messages of his the server holds.
+fn window(lines: &str, held: &str) -> String {
+    draw(format!(r#"{{"screen":"lines","root":"/app","run":"r","page":{{"run_id":"r","events":{{"cursor":9,"before":4,"items":[{lines}],"messages":[{held}]}}}}}}"#).as_bytes()).unwrap()
+}
+
+#[test]
+fn lines_of_a_conversation_at_work_begin_with_his_last_message_and_are_never_work_alone() {
+    let (step, note) = (r#"{"id":"s","at":12,"kind":"step","tool":"Bash","text":"Runs it"}"#, r#"{"id":"n","at":14,"kind":"said","text":"je regarde"}"#);
+    let (reply, end) = (r#"{"id":"f","at":11,"kind":"final","text":"la reponse"}"#, r#"{"id":"e","at":15,"kind":"final","text":""}"#);
+    let asked = |id: &str, at: f64, state: &str, took: &str| format!(r#"{{"id":"{id}","at":{at},"state":"{state}","action":"send","withdrawal":"{took}","text":"question {id}"}}"#);
+    let held = [asked("old", 1.0, "read", ""), asked("last", 5.0, "read", ""), asked("back", 6.0, "read", "asked"), asked("lost", 7.0, "failed", "")].join(",");
+    // His message is older than every line read: it comes first, then the reply, then the work.
+    let drawn = window(&[reply, step, note, end].join(","), &held);
+    let at = |words: &str| drawn.find(words).unwrap_or_else(|| panic!("{words} in {drawn}"));
+    assert!(at("question last") < at("la reponse") && !drawn.contains("question old") && !drawn.contains("question back") && !drawn.contains("question lost"), "{drawn}");
+    // Just sent, nothing said since: his message, with the work begun.
+    let begun = window(step, &held);
+    assert!(begun.contains("question last") && begun.contains("Voir le travail"), "{begun}");
+    // His message is among the lines read: from there, said once.
+    let mine = r#"{"id":"m","at":5,"kind":"sent","text":"question last","message_id":"last"}"#;
+    let read = window(&[r#"{"id":"o","at":3,"kind":"final","text":"avant"}"#, mine, reply].join(","), &held);
+    assert!(read.matches("question last").count() == 1 && !read.contains("avant") && read.contains("la reponse"), "{read}");
+    // A newer one of his that no line says yet comes first, alone.
+    let newer = window(&[mine, reply].join(","), &asked("newer", 20.0, "received", ""));
+    assert!(newer.contains("question newer") && !newer.contains("la reponse") && !newer.contains("question last"), "{newer}");
+    // None of his anywhere: the last answer that says something, and what followed; only work: nothing is written.
+    let none = window(&[r#"{"id":"o","at":3,"kind":"final","text":"avant"}"#, reply, step, note, end].join(","), "");
+    assert!(none.contains("la reponse") && !none.contains("avant") && none.contains("Voir le travail"), "{none}");
+    assert_eq!((window(&[step, note, end].join(","), ""), window(&[step, note].join(","), &asked("lost", 7.0, "failed", ""))), (String::new(), String::new()));
+}

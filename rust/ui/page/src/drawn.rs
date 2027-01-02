@@ -1,10 +1,10 @@
 //! What a server says of a screen, and the page it is.
 
-use galaius_screen::conversation::{Conversation, Facts, Older, Over, Part, Project, Record};
+use galaius_screen::conversation::{self, Conversation, Facts, Older, Over, Part, Project, Record};
 use galaius_screen::look::Look;
 use galaius_screen::places::told::{Cards, Line, Replies, Row};
 use galaius_screen::places::{List, Places, Spot};
-use galaius_ui_core::api::{ItemKind, StreamPage};
+use galaius_ui_core::api::{ItemKind, Stage, StreamPage, TranscriptItem};
 use galaius_ui_core::lists::WaitingPage;
 use galaius_ui_core::read::Read;
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -98,12 +98,32 @@ fn conversation(asked: Asked) -> String {
 }
 
 /// The end of a conversation for a page that is not ours and has no program yet: the last message he sent and what came
-/// after it, written as this conversation's rows (`html::lines`), with the sheet of those rows alone. None of his in what is
-/// read: the last answer alone. Nothing to place: nothing is written.
+/// after it, written as this conversation's rows (`html::lines`), with the sheet of those rows alone. A conversation at
+/// work is read as a window of its newest lines, often all after his message: it then comes from what the server holds of
+/// his messages, first. None of his anywhere: the last answer that says something, and what followed. Neither: nothing is
+/// written, never a line of work alone.
 fn lines(asked: Asked) -> String {
+    let his = asked.page.as_ref().and_then(|page| {
+        let sent = |one: &&Stage| one.action.as_deref().is_none_or(|action| action == "send") && one.state != "failed" && one.withdrawal.as_deref().is_none_or(str::is_empty);
+        page.events.messages.iter().filter(sent).filter(|one| one.text.as_deref().is_some_and(|text| !text.trim().is_empty())).max_by(|one, other| one.at.total_cmp(&other.at)).cloned()
+    });
     let (mut shown, files, _) = told(asked);
-    let last = |kinds: &[ItemKind]| shown.items.iter().rposition(|item| kinds.contains(&item.kind));
-    let Some(from) = last(&[ItemKind::Sent]).or_else(|| last(&[ItemKind::Final, ItemKind::Said, ItemKind::Stated])) else { return String::new() };
+    let mine = shown.items.iter().rposition(|item| item.kind == ItemKind::Sent);
+    // The message the server holds is the one read, or an older one: the lines read say his last.
+    let read = |item: &TranscriptItem, his: &Stage| item.message_id.as_deref() == Some(his.id.as_str()) || item.at >= his.at - 5.0;
+    let from = match (mine, his) {
+        (Some(from), Some(his)) if read(&shown.items[from], &his) => from,
+        (Some(from), None) => from,
+        (_, Some(his)) => {
+            shown.items.retain(|item| item.at >= his.at);
+            shown.items.insert(0, TranscriptItem { id: his.id.clone(), at: his.at, kind: ItemKind::Sent, text: his.text.unwrap_or_default(), message_id: Some(his.id), ..TranscriptItem::default() });
+            0
+        }
+        (None, None) => match conversation::rows(&shown.items).iter().rev().find_map(|row| if let conversation::Row::Answer(at) = row { Some(*at) } else { None }) {
+            Some(from) => from,
+            None => return String::new(),
+        },
+    };
     shown.items.drain(..from);
     (shown.older, shown.over) = (Older::Whole, Over::Nothing);
     let rows = shown.part(Part::Rows);
