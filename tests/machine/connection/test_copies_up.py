@@ -243,7 +243,7 @@ NEW = b"one more line\n" * 40
 
 @pytest.mark.parametrize(("held", "now", "start"), (
     (SAID_SMALL, SAID_SMALL + NEW, len(SAID_SMALL)),
-    (SAID_SMALL, b"x" + SAID_SMALL[1:] + NEW, 0),
+    (SAID_SMALL, bytes([SAID_SMALL[0] ^ 1]) + SAID_SMALL[1:] + NEW, 0),
     (SAID_SMALL, SAID_SMALL[:-1], 0),
     (SAID_SMALL, SAID_SMALL, None),
     (b"", NEW, 0),
