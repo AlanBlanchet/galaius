@@ -2,7 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use crate::look::Look;
+use crate::look::{Colour, Look};
 use crate::sign::Sign;
 
 /// What a press does. `word` / `of` are its writing in a page, where a press is found again by the element it fell on.
@@ -178,6 +178,8 @@ pub struct Picture {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Block {
     pub look: Look,
+    /// Its own ground, where it is not its look's.
+    pub tint: Option<Colour>,
     pub role: Role,
     /// Its identity among its siblings, across versions of the screen.
     pub key: Option<String>,
@@ -205,6 +207,11 @@ pub fn words(text: impl Into<String>) -> Node {
 }
 
 impl Block {
+    pub fn tint(mut self, tint: Option<Colour>) -> Self {
+        self.tint = tint;
+        self
+    }
+
     pub fn role(mut self, role: Role) -> Self {
         self.role = role;
         self

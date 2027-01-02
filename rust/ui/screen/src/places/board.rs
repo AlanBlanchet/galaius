@@ -96,6 +96,8 @@ impl Places {
             let name = [language.for_you(), language.todo(), language.doing(), language.done()][at];
             let count = slots.iter().filter(|slot| lane(at) != Lane::Yours || (self.did(**slot).is_none() && slot.card.is_none_or(|card| slot.item.is_some() || self.waiting_reply(&card.id).is_none()))).count();
             let head = block(Look::LaneHead).role(Role::Heading(3)).key(format!("lane-{at}-head")).with(words(name)).with(block(Look::LaneCount).with(words(count.to_string())));
+            // The column that says what a board is for keeps its room.
+            let look = if slots.is_empty() && !(bare && at == 0) { Look::LaneBare } else { Look::Lane };
             let shown = if self.whole.contains(&at) { slots.len() } else { SHOWN };
             let left = slots.len().saturating_sub(shown);
             let mut cards: Vec<Block> = slots.into_iter().take(shown).map(|slot| self.slot(slot, lane(at))).collect();
@@ -105,7 +107,7 @@ impl Places {
             if cards.is_empty() && (!bare || at == 0) {
                 cards.push(block(Look::LaneNone).key(format!("lane-{at}-none")).with(words(if bare { language.board_bare() } else { language.nothing() })));
             }
-            block(Look::Lane).key(format!("lane-{at}")).with(head).with(block(Look::LaneCards).key(format!("lane-{at}-cards")).all(cards.into_iter().map(Into::into))).into()
+            block(look).key(format!("lane-{at}")).with(head).with(block(Look::LaneCards).key(format!("lane-{at}-cards")).all(cards.into_iter().map(Into::into))).into()
         });
         block(Look::Lanes).key("lanes").all(columns)
     }

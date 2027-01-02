@@ -167,7 +167,7 @@ impl Facts {
 
     /// The list of all projects.
     fn projects(&self) -> String {
-        format!("{}/#chat?project=*", self.root)
+        format!("{}/p/all", self.root)
     }
 
     /// Another place of the app: his project's, or all of them.
@@ -357,7 +357,7 @@ pub enum Resume {
 }
 
 /// Who answers in a conversation of his.
-const MAIN: &str = "Galaius";
+pub(crate) const MAIN: &str = "Galaius";
 /// What the copy keys of the line he opened name: what was asked, what came back.
 const GIVEN: &str = "given";
 const RETURNED: &str = "returned";
@@ -1001,7 +1001,9 @@ impl Conversation {
     /// The work asked at `at`, step by step. The agents it called stand in their own list, never here.
     fn work(&self, at: i64) -> Vec<Block> {
         let language = self.language();
-        let from = self.items.iter().position(|item| item.at as i64 >= at).unwrap_or(self.items.len());
+        // An answer that ends in the second he asks in is not what he asked.
+        let his = self.items.iter().position(|item| item.at as i64 == at && item.kind == ItemKind::Sent);
+        let from = his.or_else(|| self.items.iter().position(|item| item.at as i64 >= at)).unwrap_or(self.items.len());
         let asked = self.items.get(from).filter(|item| item.kind == ItemKind::Sent);
         let first = from + usize::from(asked.is_some());
         let end = self.items[first..].iter().position(|item| item.kind == ItemKind::Sent).map_or(self.items.len(), |more| first + more);

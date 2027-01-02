@@ -12,7 +12,7 @@ use galaius_ui_core::platform::{Clock, Pending, Platform};
 use galaius_ui_core::stream::{follow, Update};
 use galaius_ui_core::tokens::Theme;
 
-use crate::conversation::{Called, Conversation, Crew, Joined, Leaving, Older, Opened, Over, Part, Record, Resume, Stands, Stopped, Told, Voice, Waits};
+use crate::conversation::{Called, Conversation, Crew, Joined, Leaving, Older, Opened, Over, Part, Project, Record, Resume, Stands, Stopped, Told, Voice, Waits};
 use crate::node::{Block, Press};
 
 /// Its record is asked again at most this often (s), as its lines come.
@@ -422,6 +422,15 @@ impl<P: Platform, H: Place> Talk<P, H> {
         for part in [Part::Head, Part::Rows, Part::Over, Part::Joined, Part::Bar, Part::Keys, Part::Mic] {
             self.0.place.draws(part, &shown.part(part));
         }
+    }
+
+    /// Its project, known after it was opened (None: still unknown, what it has stays).
+    pub fn belongs(&self, project: Option<Project>) {
+        if project.is_none() || self.0.shown.borrow().facts.project == project {
+            return;
+        }
+        self.0.shown.borrow_mut().facts.project = project;
+        self.draws();
     }
 
     /// `over` stands over the conversation: his press, or the address he came to (`said`: it says so already).

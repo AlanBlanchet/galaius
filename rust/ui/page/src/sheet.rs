@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use galaius_screen::conversation::Part;
-use galaius_screen::look::{Along, Colour, Look, Place, Style, WIDE};
+use galaius_screen::look::{Along, Colour, Look, Place, Style, OPEN, WIDE};
 use galaius_screen::node::Block;
 use galaius_screen::sign::Sign;
 
@@ -63,10 +63,13 @@ fn declarations(style: &Style, wide: bool) -> String {
     if style.mono { say("font-family", "ui-monospace,monospace".into()) }
     if style.turns { say("animation", "turn 1s linear infinite".into()) }
     if style.slides { say("overflow-x", "auto".into()) }
+    if style.centred { say("justify-content", "center".into()) }
+    if style.ruled { say("border-bottom", format!("1px solid {}", colour(Colour::Line))) }
     if style.whole { say("width", "100%".into()); say("max-height", "65vh".into()); say("object-fit", "contain".into()) }
     if style.wraps { say("flex-wrap", "wrap".into()) }
     if let Some(high) = style.band { say("width", "100%".into()); say("height", px(high)) }
     if style.scrolls { say("overflow-y", "auto".into()); say("overscroll-behavior-y", "contain".into()); say("min-height", "0".into()) }
+    if style.own { say("flex", "none".into()) }
     if style.column { say("flex", if wide { "1 1 0" } else { "0 0 84%" }.into()); say("min-width", if wide { "240px" } else { "0" }.into()); say("scroll-snap-align", "start".into()) }
     if style.lines > 0 {
         say("display", "-webkit-box".into());
@@ -79,24 +82,118 @@ fn declarations(style: &Style, wide: bool) -> String {
 
 /// What every painted page needs once: the page's own bones, no screen's look.
 const BONES: &str = "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}html,body{margin:0;height:100%;overflow:hidden}body{font-family:Rubik,'Segoe UI',sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}\
-p,h2,h3,h4,ul,ol,blockquote,pre{margin:0;padding:0;font:inherit}ul,ol{list-style-position:outside}ul{list-style-type:disc}li{display:list-item!important}\
 button{appearance:none;border:0;padding:0;margin:0;background:none;color:inherit;font:inherit;text-align:inherit;cursor:pointer}\
 textarea::placeholder{color:var(--c4);opacity:1}textarea{appearance:none;border:0;outline:0;background:none;color:inherit;font:inherit;resize:none;width:100%;field-sizing:content;max-height:30vh}\
-span{white-space:pre-wrap;overflow-wrap:anywhere}svg{fill:currentColor;display:block}:where(a){color:var(--c6)}:where(a[class]){color:inherit;text-decoration:none}b{font-weight:600}code{font:.9em ui-monospace,monospace}\
-img{object-fit:cover;display:block}table{border-collapse:collapse}table,tr,td,th{text-align:left;vertical-align:top}table{display:block!important}tr{display:table-row!important}td,th{display:table-cell!important}.signs{display:none}\
+.signs{display:none}\
 @keyframes turn{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}:focus-visible{outline:2px solid var(--c6);outline-offset:2px}";
+
+/// What the words and drawings of a row need in whatever page holds them: what, and how. No one of them is stronger than a
+/// look: a look says otherwise where it must.
+const WORDS: [(&str, &str); 15] = [
+    ("p,h2,h3,h4,ul,ol,blockquote,pre", "margin:0;padding:0;font:inherit"),
+    ("ul,ol", "list-style-position:outside"),
+    ("ul", "list-style-type:disc"),
+    ("li", "display:list-item!important"),
+    ("span", "white-space:pre-wrap;overflow-wrap:anywhere"),
+    ("svg", "fill:currentColor;display:block"),
+    (":where(a)", "color:var(--c6)"),
+    ("b", "font-weight:600"),
+    ("code", "font:.9em ui-monospace,monospace"),
+    ("img", "object-fit:cover;display:block"),
+    ("table", "border-collapse:collapse"),
+    ("table,tr,td,th", "text-align:left;vertical-align:top"),
+    ("table", "display:block!important"),
+    ("tr", "display:table-row!important"),
+    ("td,th", "display:table-cell!important"),
+];
+
+/// What holds lines in a page that is not ours, and the name their sheet gives what turns: that page may have its own.
+const UNDER: &str = "[data-lines]";
+const TURNS: &str = "galaius-lines-turn";
+
+fn palette(out: &mut String, dark: bool) {
+    for one in Colour::ALL {
+        let _ = write!(out, "--c{}:#{:06x};", *one as usize, one.value(dark));
+    }
+}
+
+/// The looks and the grounds `blocks` use, each by its number.
+fn used(blocks: &[Block], looks: &mut [bool], tints: &mut [bool]) {
+    use galaius_screen::node::Node;
+    for block in blocks {
+        looks[block.look as usize] = true;
+        if let Some(tint) = block.tint {
+            tints[tint as usize] = true;
+        }
+        for kid in &block.kids {
+            match kid {
+                Node::Block(kid) => used(std::slice::from_ref(kid), looks, tints),
+                Node::Sign(_, look) => looks[*look as usize] = true,
+                Node::Picture(picture) => looks[picture.look as usize] = true,
+                Node::Words(_) | Node::Field(_) => {}
+            }
+        }
+    }
+}
+
+/// The sheet of `rows` written as lines (`html::lines`) for a page that is not ours: the looks they use and no other, every
+/// rule under the section that holds them, so nothing of that page changes and nothing of it is needed. It is made of looks
+/// and colours alone: no word of a conversation is in it.
+pub fn lines(rows: &[Block]) -> String {
+    let (mut looks, mut tints) = (vec![false; Look::ALL.len()], vec![false; Colour::ALL.len()]);
+    used(rows, &mut looks, &mut tints);
+    let mut out = String::new();
+    for (theme, scheme, dark) in [("", "light", false), ("[data-theme=dark]", "dark", true)] {
+        let _ = write!(out, "{UNDER}{theme}{{color-scheme:{scheme};");
+        palette(&mut out, dark);
+        out.push('}');
+    }
+    // It stands as the rows of a screen do, in that screen's letters; its room and its ground are the page's.
+    let screen = Look::Screen.style(false);
+    let (size, line, weight) = screen.letters;
+    let _ = write!(
+        out,
+        "{UNDER}{{display:flex;flex-direction:column;color:var(--c{});font-size:{size}px;line-height:{line}px;font-weight:{weight};text-align:left}}\
+        {UNDER},{UNDER} *{{box-sizing:border-box}}{UNDER}>*{{flex:none}}@keyframes {TURNS}{{to{{transform:rotate(1turn)}}}}@media(prefers-reduced-motion:reduce){{{UNDER} *{{animation:none!important}}}}",
+        screen.ink.unwrap_or(Colour::Text) as usize,
+    );
+    for (what, how) in WORDS {
+        let _ = write!(out, "{UNDER} :is({what}){{{how}}}");
+    }
+    // The drawings of its signs stand at its head, unseen.
+    let _ = write!(out, "{UNDER} .signs{{display:none}}");
+    let turns = |said: String| said.replace("animation:turn ", &format!("animation:{TURNS} "));
+    let mut wide = String::new();
+    for look in Look::ALL.iter().filter(|look| **look != Look::Plain && looks[**look as usize]) {
+        let (narrow, large) = (turns(declarations(&look.style(false), false)), turns(declarations(&look.style(true), true)));
+        let _ = write!(out, "{UNDER} .l{}{{{narrow}}}", *look as usize);
+        if large != narrow {
+            let _ = write!(wide, "{UNDER} .l{}{{{large}}}", *look as usize);
+        }
+    }
+    for tint in Colour::ALL.iter().filter(|tint| tints[**tint as usize]) {
+        let _ = write!(out, "{UNDER} .t{0}{{background:var(--c{0})!important}}", *tint as usize);
+    }
+    if !wide.is_empty() {
+        let _ = write!(out, "@media(min-width:{WIDE}px){{{wide}}}");
+    }
+    out
+}
 
 /// The whole style sheet.
 pub fn css() -> String {
     let mut out = String::new();
     for (root, dark) in [(":root{color-scheme:light;", false), (":root[data-theme=dark]{color-scheme:dark;", true)] {
         out.push_str(root);
-        for one in Colour::ALL {
-            let _ = write!(out, "--c{}:#{:06x};", *one as usize, one.value(dark));
-        }
+        palette(&mut out, dark);
         out.push('}');
     }
     out.push_str(BONES);
+    for (what, how) in WORDS {
+        let _ = write!(out, "{what}{{{how}}}");
+    }
+    // A thing pressed that leads somewhere is written in its own colour, whatever a link's is.
+    out.push_str(":where(a[class]){color:inherit;text-decoration:none}");
     let _ = write!(out, "textarea:focus-visible{{outline:0}}.l{}:focus-within{{border-color:var(--c6)!important}}", Look::Box as usize);
     let mut wide = String::new();
     for look in Look::ALL.iter().filter(|look| **look != Look::Plain) {
@@ -105,6 +202,10 @@ pub fn css() -> String {
         if large != narrow {
             let _ = write!(wide, ".l{}{{{large}}}", *look as usize);
         }
+    }
+    // A block's own ground, over its look's.
+    for tint in Colour::ALL.iter().skip(Colour::White as usize + 1) {
+        let _ = write!(out, ".t{0}{{background:var(--c{0})!important}}", *tint as usize);
     }
     // The rows open at their end and stay there with no program; one out of sight is not laid out. What stands over them
     // covers them, and they keep their place under it.
@@ -118,11 +219,12 @@ pub fn css() -> String {
         #rows>*,#over>*{{content-visibility:auto;contain-intrinsic-size:auto 160px;flex:none}}#over>*{{contain-intrinsic-size:auto 44px}}\
         #dock{{max-width:694px}}#rows,.dock{{width:100%;margin-inline:auto;flex:none}}#bar{{border-top:1px solid var(--c{2});padding-bottom:env(safe-area-inset-bottom)}}\
         #scroll[class]~#over{{padding-inline:max(16px,50% - {3}px)!important}}#scroll.still{{overflow:hidden}}.still>#rows,.still>#rows>#r-lanes{{flex:1 1 0!important;min-height:0}}.still>#rows>*{{content-visibility:visible!important;contain-intrinsic-size:none!important}}\
-        #r-lanes{{scroll-snap-type:x proximity;overscroll-behavior-x:contain;scrollbar-width:none}}",
+        #r-lanes{{scroll-snap-type:x proximity;overscroll-behavior-x:contain;scrollbar-width:none}}#rows.l{4}{{min-height:100%}}",
         12,
         1134 / 2 - 24,
         Colour::Line as usize,
-        670 / 2,
+        OPEN as u32 / 2,
+        Look::Lines as usize,
     );
     out
 }

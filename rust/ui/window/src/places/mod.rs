@@ -128,6 +128,9 @@ impl Galaius {
 
     /// The page at `address`, when this window draws it: whether it does.
     pub(crate) fn reach(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.lent() {
+            return self.shares(address, window, cx);
+        }
         if let Some(at) = SHEETS.iter().position(|made| (made.draws)(address)) {
             self.come(at, Some(address.to_owned()), window, cx);
         } else if address == CONNECTORS {

@@ -44,7 +44,7 @@ fn an_older_page_above_renames_and_redraws_no_row() {
 /// A 64-bit server writes the number, a 32-bit browser compares it: it is written here.
 #[test]
 fn what_a_row_shows_has_the_same_number_on_every_computer() {
-    assert_eq!(block(Look::Plain).key("k").with(words("é")).with(block(Look::Plain)).mark(), 5224713850616601169);
+    assert_eq!(block(Look::Plain).key("k").with(words("é")).with(block(Look::Plain)).mark(), 17258606242092967761);
 }
 
 #[test]
@@ -205,7 +205,7 @@ fn what_stands_over_it_is_named_in_the_address_as_the_page_before_names_it() {
 fn the_work_of_a_request_holds_its_steps_alone_and_no_agent() {
     use ItemKind::{Final, Said, Sent, Step};
     let at = |at: f64, kind, text: &str, tool: &str| TranscriptItem { at, tool: Some(tool.into()), ..line(kind, text) };
-    let items = vec![at(1.0, Sent, "first", ""), at(2.0, Step, "not his", "Bash"), at(5.0, Sent, "ask", ""), at(6.0, Step, "looks", "mcp__x__Grep"), at(7.0, Step, "calls one", "Agent"), at(8.0, Said, "on the way", ""), at(9.0, Final, "answer", ""), at(10.0, Sent, "next", "")];
+    let items = vec![at(1.0, Sent, "first", ""), at(2.0, Step, "not his", "Bash"), at(5.1, Final, "said in the second he asks in", ""), at(5.4, Sent, "ask", ""), at(6.0, Step, "looks", "mcp__x__Grep"), at(7.0, Step, "calls one", "Agent"), at(8.0, Said, "on the way", ""), at(9.0, Final, "answer", ""), at(10.0, Sent, "next", "")];
     let mut shown = Conversation { items, ..Conversation::default() };
     let work = |shown: &Conversation| shown.part(Part::Rows).into_iter().filter_map(|row| row.key.filter(|key| key.starts_with("work"))).collect::<Vec<_>>();
     let key = work(&shown).pop().unwrap();

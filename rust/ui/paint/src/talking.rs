@@ -49,7 +49,7 @@ pub trait Gives: 'static {
 }
 
 /// What the conversation asks of the window, done once what asked is over: it asks in the middle of its own changes.
-enum Do {
+pub(crate) enum Do {
     Rows(Vec<Block>),
     Draws,
     Writes(String),
@@ -74,7 +74,7 @@ impl Clock for Timer {
     }
 }
 
-struct Desk {
+pub(crate) struct Desk {
     asks: async_channel::Sender<Do>,
     foreground: ForegroundExecutor,
     beside: BackgroundExecutor,
@@ -87,9 +87,15 @@ struct Desk {
     words: Rc<RefCell<String>>,
 }
 
-type Works = Rc<RefCell<Option<Vec<Task<()>>>>>;
+pub(crate) type Works = Rc<RefCell<Option<Vec<Task<()>>>>>;
 
 impl Desk {
+    /// What a view gives the screen it shows: `asks` is done by the view, `works` goes on as long as it stands, `list` and
+    /// `keys` are the rows it draws as they come into view (none: it draws them all), `words` what its box holds.
+    pub(crate) fn new<V>(asks: async_channel::Sender<Do>, here: Here, works: Works, list: ListState, keys: Rc<RefCell<Vec<Option<String>>>>, words: Rc<RefCell<String>>, cx: &Context<V>) -> Self {
+        Self { asks, foreground: cx.foreground_executor().clone(), beside: cx.background_executor().clone(), here, works, list, keys, words }
+    }
+
     fn asks(&self, what: Do) {
         // Closed: the window is gone, and what is asked of it with it.
         let _ = self.asks.try_send(what);
@@ -277,7 +283,7 @@ impl Talking {
         });
         let (keys, words, works) = (Rc::<RefCell<Vec<_>>>::default(), Rc::<RefCell<String>>::default(), Rc::new(RefCell::new(Some(Vec::new()))));
         let rows = shown.part(Part::Rows);
-        let desk = Desk { asks, foreground: cx.foreground_executor().clone(), beside: cx.background_executor().clone(), here: here.clone(), works: works.clone(), list: list.clone(), keys: keys.clone(), words: words.clone() };
+        let desk = Desk::new(asks, here.clone(), works.clone(), list.clone(), keys.clone(), words.clone(), cx);
         let talk = Talk::new(here, desk, shown);
         let does = cx.spawn_in(window, async move |view, cx| {
             while let Ok(what) = asked.recv().await {
@@ -362,23 +368,46 @@ impl Talking {
         let Some(asked) = self.talk.bytes(address) else { return };
         self.pictures.insert(address.to_owned(), None);
         let address = address.to_owned();
-        cx.spawn(async move |view, cx| {
-            let Ok(bytes) = asked.await else { return };
-            let Ok((drawer, beside)) = view.update(cx, |_, cx| (cx.svg_renderer(), cx.background_executor().clone())) else { return };
-            // Made ready beside the drawing: its row takes its height at once.
-            let ready = beside.spawn(async move { kind(&bytes).and_then(|kind| Image::from_bytes(kind, bytes).to_image_data(drawer).ok()) }).await;
-            let _ = view.update(cx, |view, cx| {
-                view.pictures.insert(address, ready);
-                cx.notify();
-            });
-        })
-        .detach();
+        pictured(asked, cx, move |view, ready| drop(view.pictures.insert(address, ready)));
+    }
+
+    /// Its project, once whoever opened it knows it.
+    pub fn belongs(&self, project: Option<galaius_screen::conversation::Project>) {
+        self.talk.belongs(project);
+    }
+
+    /// What stands over it is what `query` names, as its address would.
+    pub fn stands(&self, query: &str) {
+        self.talk.stands(Over::of(query), true);
     }
 
     /// Files he let go on the window, or pasted; None: one that cannot be read.
     pub fn adds(&self, files: Vec<(String, Option<Vec<u8>>)>) {
         self.talk.joins(files);
     }
+}
+
+/// The picture `asked` gives, made ready beside the drawing: what shows it takes its height at once. `keeps` has it once it
+/// is; None: not to be had.
+pub(crate) fn pictured<V: 'static>(asked: Pending<Result<Vec<u8>, galaius_ui_core::client::Error>>, cx: &mut Context<V>, keeps: impl FnOnce(&mut V, Option<Arc<RenderImage>>) + 'static) {
+    cx.spawn(async move |view, cx| {
+        let Ok(bytes) = asked.await else { return };
+        let Ok((drawer, beside)) = view.update(cx, |_, cx| (cx.svg_renderer(), cx.background_executor().clone())) else { return };
+        let ready = beside.spawn(async move { kind(&bytes).and_then(|kind| Image::from_bytes(kind, bytes).to_image_data(drawer).ok()) }).await;
+        let _ = view.update(cx, |view, cx| {
+            keeps(view, ready);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// The box he writes in, as a painter draws it: the room around his words is the look's, the box brings none of its own.
+pub(crate) fn written(field: Entity<TextareaState>, wide: bool, gives: Rc<dyn Gives>) -> Rc<dyn Fn(&galaius_screen::node::Field) -> AnyElement> {
+    Rc::new(move |of| {
+        let ((size, line, _), gives) = (of.look.style(wide).letters, gives.clone());
+        Textarea::new(&field).appearance(false).p_0().text_size(px(size)).line_height(px(line)).on_paste(move |item, _, cx| gives.pastes(item, cx)).into_any_element()
+    })
 }
 
 /// What kind of picture `bytes` are, by how they begin.
@@ -394,7 +423,7 @@ fn kind(bytes: &[u8]) -> Option<ImageFormat> {
 }
 
 /// The addresses of the pictures `blocks` show.
-fn pictures(blocks: &[Block]) -> Vec<String> {
+pub(crate) fn pictures(blocks: &[Block]) -> Vec<String> {
     use galaius_screen::node::Node;
     fn of(block: &Block, found: &mut Vec<String>) {
         for kid in &block.kids {
@@ -426,14 +455,7 @@ impl Render for Talking {
             dark: self.dark,
             pressed: Rc::new(move |press, _, _| talk.pressed(press)),
             goes: Rc::new(move |address, window, cx| gives.goes(address, window, cx)),
-            field: {
-                let (field, gives) = (field, self.gives.clone());
-                // The room around his words is the look's: the box brings none of its own.
-                Rc::new(move |of| {
-                    let ((size, line, _), gives) = (of.look.style(wide).letters, gives.clone());
-                    Textarea::new(&field).appearance(false).p_0().text_size(px(size)).line_height(px(line)).on_paste(move |item, _, cx| gives.pastes(item, cx)).into_any_element()
-                })
-            },
+            field: written(field, wide, self.gives.clone()),
             picture: Rc::new(move |picture| held.get(&picture.address).cloned().flatten()),
         };
         let middle = |on: Div| div().w_full().flex().flex_col().items_center().child(on.w_full());

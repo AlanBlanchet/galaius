@@ -9,6 +9,7 @@ use galaius_ui_core::words::Language;
 use super::Visit;
 use crate::conversation::{Part, Project};
 use crate::node::Press;
+use crate::places::told::Line;
 use crate::places::{List, Places, Spot};
 use crate::tried::Window;
 
@@ -51,6 +52,10 @@ impl Transport for Here {
             }
             "/news/replies?workspace=w" if served.replied => r#"{"replies":[{"ask":"a1","answer":"Dig deeper","left_at":null}],"dealt":{}}"#.to_owned(),
             "/news/replies?workspace=w" => r#"{"replies":[],"dealt":{}}"#.to_owned(),
+            "/workspaces/w/projects" if served.shuts > 0 => return answers(served.shuts, String::new()),
+            "/workspaces/w/projects" => r#"[{"id":"p","name":"P"}]"#.to_owned(),
+            "/workspaces/w/project-conversations?limit=50" if served.refuses => return answers(503, String::new()),
+            "/workspaces/w/project-conversations?limit=50" => r#"[{"run_id":"r","title":"T","state":"done","projects":["p"]}]"#.to_owned(),
             other => panic!("{other}"),
         };
         answers(200, body)
@@ -203,4 +208,25 @@ fn a_box_already_there_when_the_page_opens_has_what_he_had_typed_and_never_loses
         window.settles();
         assert_eq!((window.0.field.borrow().as_str(), window.0.kept.borrow()["galaius-draft a1"].as_str()), (held, held));
     }
+}
+
+#[test]
+fn his_projects_stand_without_the_reads_they_can_do_without_and_not_without_their_own() {
+    let (here, window) = (Here::default(), Window::default());
+    here.0.lock().unwrap().refuses = true;
+    let visit = opened(&here, &window, List::Projects);
+    let goes = |visit: &Visit<Here, Window>| visit.shown(|shown| shown.part(Part::Rows)[0].goes.clone().unwrap());
+    assert_eq!((window.rows(), goes(&visit), *window.0.gone.borrow()), (vec!["project-p".to_owned()], "/#chat?project=p".to_owned(), false));
+    here.0.lock().unwrap().refuses = false;
+    visit.pressed(&Press::Reread);
+    window.settles();
+    assert_eq!((goes(&visit), window.0.kept.borrow().get("galaius-opens p").map(String::as_str)), ("/c/r".to_owned(), Some("r")));
+    // The next time, they stand on their conversations before anything is read.
+    let spot = Spot { list: List::Projects, workspace: "w".into(), lines: vec![Line { id: "p".into(), name: "P".into(), ..Line::default() }], ..Spot::default() };
+    let next = Visit::new(here.clone(), window.clone(), Places { spot, ..Places::default() });
+    assert_eq!(goes(&next), "/c/r");
+    let (here, window) = (Here::default(), Window::default());
+    here.0.lock().unwrap().shuts = 500;
+    opened(&here, &window, List::Projects);
+    assert_eq!((window.rows(), *window.0.gone.borrow()), (vec!["unread".to_owned()], false));
 }
